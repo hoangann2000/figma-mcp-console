@@ -222,6 +222,151 @@ type textPropertiesArgs struct {
 	FillColor     string   `json:"fill_color,omitempty" jsonschema:"text color as hex, e.g. #111111"`
 }
 
+// diagramField is one column of an ERD table.
+type diagramField struct {
+	Name string `json:"name" jsonschema:"erd: the column name"`
+	Type string `json:"type,omitempty" jsonschema:"erd: the column type, e.g. uuid"`
+	Key  string `json:"key,omitempty" jsonschema:"erd: pk or fk"`
+}
+
+type diagramNode struct {
+	ID      string         `json:"id" jsonschema:"your own short id for this node, used by edges, e.g. \"login\""`
+	Label   string         `json:"label,omitempty" jsonschema:"text shown; keep it short, a few words. Required, except for start, end and gateway symbols in state and bpmn"`
+	Kind    string         `json:"kind,omitempty" jsonschema:"what the node is; the kinds each type knows are listed in the tool description. Leave it out for the type's ordinary node"`
+	Tone    string         `json:"tone,omitempty" jsonschema:"what the node means, shown by its colour: main (on the path most users take), error, or warning (an unusual case). Leave it out for an ordinary one"`
+	Group   string         `json:"group,omitempty" jsonschema:"activity and bpmn: the lane (who does it). architecture: the tier, drawn as a row"`
+	Screen  string         `json:"screen,omitempty" jsonschema:"screenflow: the id of the frame in this file that this node shows, as get_design_context or get_prototype_links return it; the frame's name is the label when label is left out"`
+	Trigger string         `json:"trigger,omitempty" jsonschema:"bpmn start, event or end: what sets it off, drawn inside its circle: message, timer (not on an end), error (not on a start) or signal"`
+	Pool    string         `json:"pool,omitempty" jsonschema:"bpmn: the participant (an organisation or party) whose process this is, drawn as a pool round its lanes; an edge between two pools is a message flow. Leave it out for one participant: lanes then sit in one pool named after the diagram"`
+	Note    string         `json:"note,omitempty" jsonschema:"a second, smaller line. architecture: the technology"`
+	Fields  []diagramField `json:"fields,omitempty" jsonschema:"erd: the table's columns"`
+}
+
+type diagramEdge struct {
+	From  string `json:"from" jsonschema:"id of the node the arrow leaves"`
+	To    string `json:"to" jsonschema:"id of the node the arrow points at"`
+	Label string `json:"label,omitempty" jsonschema:"short text on the arrow, e.g. Yes, No, Retry"`
+	Kind  string `json:"kind,omitempty" jsonschema:"sequence: reply for an answer (dashed), async for a message the sender does not wait on (open arrowhead). erd: non-identifying for a relation that is not part of the child's key (dashed)"`
+}
+
+// diagramFragment is a sequence diagram's combined fragment: a frame round a
+// run of messages, named by its operator.
+type diagramFragment struct {
+	Kind  string               `json:"kind" jsonschema:"alt (one of several cases), opt (only if), loop, par (at the same time), break (stops the rest) or critical"`
+	Label string               `json:"label,omitempty" jsonschema:"the guard, without brackets: the condition of the first case, or what the loop repeats over, e.g. password correct"`
+	First int                  `json:"first" jsonschema:"index of the first message inside it, counting edges from 0"`
+	Last  int                  `json:"last" jsonschema:"index of the last message inside it"`
+	Else  []diagramFragmentArm `json:"else,omitempty" jsonschema:"alt, par, critical: each further case or branch, from the message it starts at"`
+}
+
+type diagramFragmentArm struct {
+	At    int    `json:"at" jsonschema:"index of the first message of this case"`
+	Label string `json:"label,omitempty" jsonschema:"its guard, e.g. wrong password; leave it out for a plain else"`
+}
+
+type diagramArgs struct {
+	fileArg
+	Type      string            `json:"type,omitempty" jsonschema:"userflow (default), activity, bpmn, state, erd, sequence, usecase, sitemap, mindmap, architecture or screenflow"`
+	Title     string            `json:"title,omitempty" jsonschema:"shown above the diagram and used as the frame's name"`
+	Nodes     []diagramNode     `json:"nodes,omitempty" jsonschema:"what the diagram is made of, in reading order; what a node is depends on the type"`
+	Edges     []diagramEdge     `json:"edges,omitempty" jsonschema:"what connects to what; what an edge means depends on the type"`
+	Fragments []diagramFragment `json:"fragments,omitempty" jsonschema:"sequence: frames round runs of messages (alt, opt, loop, par, break, critical); fragments nest or follow each other, never half overlap"`
+	// Mermaid is read by the plugin, next to the checks it shares with nodes and edges.
+	Notation  string `json:"notation,omitempty" jsonschema:"erd: crowsfoot (default) or uml (multiplicities written at the ends, 0..1, 1..*) architecture: plain (default) or c4 (the C4 model's colours, dashed relationships). Pass it only when the user names one"`
+	Direction string `json:"direction,omitempty" jsonschema:"userflow, activity without lanes, state, erd and sitemap: down (top to bottom) or right (left to right). Default down, except erd and state: right. Pass it only when the user asks or the flow is short and wide reads better"`
+	Style     string `json:"style,omitempty" jsonschema:"look to draw in: clean, mono, pastel, dark or contrast. Pass it only when the user names a look; otherwise the one they chose in the plugin's Diagram style tab is used"`
+	Mermaid   string `json:"mermaid,omitempty" jsonschema:"Mermaid source to draw instead of nodes and edges, e.g. one the user pasted. Its first word sets the type: flowchart or graph (userflow, or activity with type activity), sequenceDiagram, stateDiagram or erDiagram. Flowchart: [box] is a step, {question} a decision, ([rounded]) a start or an end, -->|label| an arrow. Colours are not used; lines that cannot be read come back as warnings"`
+}
+
+func (a diagramArgs) diagramStyle() string       { return a.Style }
+func (a updateDiagramArgs) diagramStyle() string { return a.Style }
+
+// registerDiagram wires a tool that draws a diagram: like registerBridged,
+// plus the two things the plugin cannot do for itself. It resolves the style
+// (the caller's, or as a fallback the one saved in the desktop app when useSaved is set)
+// into the colours the plugin draws with, and records the drawing in the
+// history the desktop app lists.
+func registerDiagram[In interface {
+	fileTargeted
+	diagramStyle() string
+}](s *mcp.Server, b *bridge.Router, name, desc string, useSaved bool) {
+	mcp.AddTool(s, &mcp.Tool{Name: name, Description: desc},
+		func(ctx context.Context, req *mcp.CallToolRequest, args In) (*mcp.CallToolResult, any, error) {
+			raw, err := json.Marshal(args)
+			if err != nil {
+				return nil, nil, err
+			}
+			var params map[string]any
+			if err := json.Unmarshal(raw, &params); err != nil {
+				return nil, nil, err
+			}
+			// The first drawing of a type in a session returns the guide for it
+			// instead: what to find out, and what to ask the user, before drawing.
+			kind, _ := params["type"].(string)
+			if src, _ := params["mermaid"].(string); kind == "" && src != "" {
+				kind = mermaidType(src)
+			} else if kind == "" && src == "" {
+				// No type named: the plugin draws the one picked in its style tab, so that is the guide to show.
+				if file, err := connectedFile(ctx, b, args.fileTarget()); err == nil {
+					kind = file.DiagramType
+				}
+			}
+			if useSaved && !markGuideSeen(kind) {
+				if guide, err := diagramGuide(kind); err == nil {
+					return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "Nothing was drawn yet: this is the first " +
+						"diagram of this type in the session, so read the guide below first. If you have already done what it asks, " +
+						"call create_diagram again with the same arguments.\n\n" + guide}}}, nil, nil
+				}
+			}
+			// A style the caller names wins; the one saved by the desktop app
+			// only applies when the plugin's style tab holds no choice.
+			if style := args.diagramStyle(); style != "" {
+				def, err := styleDef(style)
+				if err != nil {
+					return nil, nil, err
+				}
+				params["style_def"] = def
+			} else if saved := savedStyle("userflow"); useSaved && saved != "" {
+				if def, err := styleDef(saved); err == nil {
+					params["style_fallback"] = def
+				}
+			}
+			out, err := b.Call(ctx, args.fileTarget(), name, params, bridge.DefaultTimeout)
+			if err != nil {
+				return nil, nil, err
+			}
+			if file, err := connectedFile(ctx, b, args.fileTarget()); err == nil {
+				appendHistory(name, file, out)
+			}
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(out)}}}, nil, nil
+		})
+}
+
+type guideArgs struct {
+	Type string `json:"type,omitempty" jsonschema:"diagram type: userflow (default), activity, bpmn, state, erd, sequence, usecase, sitemap, mindmap, architecture or screenflow"`
+}
+
+type diagramEdgeRef struct {
+	From string `json:"from" jsonschema:"id of the node the arrow leaves"`
+	To   string `json:"to" jsonschema:"id of the node the arrow points at"`
+}
+
+type updateDiagramArgs struct {
+	fileArg
+	NodeID      string             `json:"node_id" jsonschema:"the diagram's frame, as returned by create_diagram"`
+	Title       *string            `json:"title,omitempty" jsonschema:"new title"`
+	Nodes       []diagramNode      `json:"nodes,omitempty" jsonschema:"nodes to add or change, matched by id: a new id is added (it needs a label), a known id takes the fields given and keeps the rest. tone \"none\" removes a tone"`
+	Edges       []diagramEdge      `json:"edges,omitempty" jsonschema:"arrows to add or relabel, matched by from and to"`
+	Fragments   *[]diagramFragment `json:"fragments,omitempty" jsonschema:"sequence: the whole list of fragments, replacing the old one; [] removes them all. New edges without fragments drop the old fragments, since they point at messages by index"`
+	RemoveNodes []string           `json:"remove_nodes,omitempty" jsonschema:"ids of nodes to remove; their edges go with them"`
+	RemoveEdges []diagramEdgeRef   `json:"remove_edges,omitempty" jsonschema:"arrows to remove"`
+	Type        string             `json:"type,omitempty" jsonschema:"redraw as another type that holds the same things: userflow, activity, bpmn and state convert into each other, as do sitemap and mindmap. Omit to keep the type"`
+	Direction   string             `json:"direction,omitempty" jsonschema:"redraw a flow the other way: down or right. Omit to keep it"`
+	Notation    string             `json:"notation,omitempty" jsonschema:"redraw in another notation: erd crowsfoot or uml; architecture plain or c4. Omit to keep it"`
+	Style       string             `json:"style,omitempty" jsonschema:"redraw in another look: clean, mono, pastel, dark or contrast. Omit to keep the diagram's own"`
+	Mermaid     string             `json:"mermaid,omitempty" jsonschema:"replace the whole diagram with this Mermaid source instead of passing changes: a flowchart for userflow and activity, sequenceDiagram, stateDiagram or erDiagram for the type of the same name"`
+}
+
 type sectionArgs struct {
 	fileArg
 	Name     string   `json:"name,omitempty" jsonschema:"section name"`
@@ -689,7 +834,8 @@ func Register(s *mcp.Server, b *bridge.Router) {
 			"When several files are connected, pass one of the returned names as the file parameter of the other tools. " +
 			"read_only: true means the user has Read-only ticked in that file's plugin window and every edit will be " +
 			"refused: before a task that changes the design, call this first and, if it is read-only, ask the user to " +
-			"untick it instead of starting the work.",
+			"untick it instead of starting the work. diagram_type, when present, is the diagram type the user has picked in " +
+			"the plugin's Diagram style tab: draw that type when their request does not clearly name one.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 		files, err := b.Files(ctx)
 		if err != nil {
@@ -866,6 +1012,61 @@ func Register(s *mcp.Server, b *bridge.Router) {
 	registerBridged[sectionArgs](s, b, "create_section",
 		"Create a section on a page, the labelled area files use to group related screens. Move frames into it with append_children.",
 		bridge.DefaultTimeout)
+	registerDiagram[diagramArgs](s, b, "create_diagram",
+		"Draw a whole diagram in one call: say what exists and what connects to what, and the layout, the lines "+
+			"and the styling are done for you, as ordinary editable layers in one new frame placed beside the page's content. "+
+			"Use this instead of placing boxes and lines one by one. Do not pass positions. "+
+			"Before the first diagram of a type, call get_diagram_guide for it: it says what to find out and what to ask the user "+
+			"before drawing (the first create_diagram of a type returns that guide instead of drawing). "+
+			"Which type: the one the user clearly names or asks for; otherwise diagram_type from list_files when it is set "+
+			"(the type they have picked in the plugin's Diagram style tab), and with type left out that is what is drawn; "+
+			"otherwise the one that fits the content. "+
+			"What nodes and edges mean per type:\n"+
+			"- userflow (default): nodes are steps, kind start, end, step or decision. Every branch of a decision is an edge with a label (Yes/No); list the main one first, it goes straight on; "+
+			"an edge back to an earlier step is drawn dashed.\n"+
+			"mermaid may replace nodes and edges for userflow and activity (flowchart), sequence, state and erd.\n"+
+			"- activity: as userflow; give nodes a group to draw lanes (who does each step).\n"+
+			"- bpmn: kind start, end, task (default), event, gateway (exclusive) or parallel; a task done by a person is kind user, by software service, "+
+			"one that sends or waits for a message send or receive; note is a second line under a task; group is the lane; pool is the participant, and an edge between two pools is drawn as a message flow; trigger marks what sets off a start, event or end (message, timer, error, signal).\n"+
+			"- state: nodes are states, plus kind start and end; an edge's label is the event.\n"+
+			"- erd: nodes are tables with fields {name, type, key: pk|fk}; an edge is a relation, its label the cardinality (1 : N, 0..1 : 1..N) then its name, drawn as crow's feet, or with notation uml as multiplicities.\n"+
+			"- sequence: nodes are participants left to right (kind actor for a person); edges are the messages in order, top to bottom "+
+			"(kind reply for an answer; from equal to to for a call to itself); fragments put a frame round a run of messages by index: "+
+			"alt with else for cases, opt, loop, par, break, critical.\n"+
+			"- usecase: kind actor for people and outside systems, the rest are use cases; an edge from an actor to a use case is a plain link, "+
+			"an edge between use cases is dashed with its label (include, extend).\n"+
+			"- sitemap, mindmap: a tree; each edge goes from a parent to a child, and exactly one node has no parent; a sitemap grows right with direction right.\n"+
+			"- architecture: kind service (default), database, user or external; group is the tier, drawn as rows top to bottom in the order given; note is the technology; notation c4 draws it in the C4 model's colours.\n"+
+			"- screenflow: the screens of this file drawn as pictures, left to right: each node's screen is a frame id; an edge is what the user does to go from one to the next (its label, e.g. Tap Sign in). "+
+			"Take the screens and links from get_prototype_links when the file has a prototype. Redraw with update_diagram after the screens change.\n"+
+			"Returns the frame, the layer id of each node, and warnings: holes in the model itself, for userflow, activity, bpmn, state, erd and usecase "+
+			"(a decision with one way out, a step that leads nowhere or cannot be reached, a gateway branch with no condition, a table with no primary key, "+
+			"a use case nobody starts). Take each warning to the user; never add a node or an arrow just to silence one.",
+		true)
+	mcp.AddTool(s, &mcp.Tool{
+		Name: "get_diagram_guide",
+		Description: "How to prepare a diagram of one type before create_diagram: what the diagram needs, what to take from the " +
+			"user's source, and what to ask the user instead of inventing. Read it before the first diagram of a type.",
+	}, func(ctx context.Context, req *mcp.CallToolRequest, args guideArgs) (*mcp.CallToolResult, any, error) {
+		guide, err := diagramGuide(args.Type)
+		if err != nil {
+			return nil, nil, err
+		}
+		markGuideSeen(args.Type)
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: guide}}}, nil, nil
+	})
+	registerBridged[scanArgs](s, b, "get_diagram",
+		"Read the model behind a frame drawn by create_diagram: its type, nodes and edges, with their ids. For a userflow "+
+			"this includes wording the user has retyped on the canvas; the other types return what was last drawn. "+
+			"Call it before update_diagram when you do not have the ids.",
+		bridge.DefaultTimeout)
+	registerDiagram[updateDiagramArgs](s, b, "update_diagram",
+		"Change a diagram of any type drawn by create_diagram and redraw it in the same frame, at the same place: pass only what "+
+			"changes (nodes to add or change, edges to add or relabel, things to remove); the rest is kept, and the type stays. "+
+			"A node passed with a known id takes the fields given, so pass fields whole. In a sequence diagram edges are an "+
+			"ordered list: passing edges replaces all messages. The layout is recomputed, so boxes the user moved by hand go "+
+			"back in line, and the layers inside the frame are new ones. Returns the same warnings as create_diagram.",
+		false)
 	registerBridged[createShapeArgs](s, b, "create_rectangle",
 		"Create a new rectangle at the given position and size. Returns the created node's summary including its id.",
 		bridge.DefaultTimeout)

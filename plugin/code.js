@@ -10,9 +10,11 @@ figma.showUI(__html__, { width: 320, height: 120, themeColors: true });
 // the bridge on every (re)connect so calls can be routed per file when
 // several files run the plugin at once. figma.fileKey needs
 // enablePrivatePluginApi in the manifest, so the file name stays the fallback.
-// readOnly rides along so AI sees it in list_files before it plans an edit.
+// readOnly rides along so AI sees it in list_files before it plans an edit;
+// so does the diagram type the user picked in the style tab, if they picked one.
+let pickedType = "";
 const register = () =>
-  figma.ui.postMessage({ register: { key: figma.fileKey || undefined, name: figma.root.name, read_only: readOnly } });
+  figma.ui.postMessage({ register: { key: figma.fileKey || undefined, name: figma.root.name, read_only: readOnly, diagram_type: pickedType || undefined } });
 
 // ---------- helpers ----------
 
@@ -450,6 +452,2067 @@ function placeInFreeSpace(n, page) {
   if (!others.length) return;
   n.x = Math.max.apply(null, others.map((c) => c.x + c.width)) + 100;
   n.y = Math.min.apply(null, others.map((c) => c.y));
+}
+
+// A frame redrawn bigger in place pushes aside what stood next to it: whatever began beyond its old right edge, level
+// with it, moves right by as much as it grew; whatever began below its old bottom, under it, moves down. The gaps
+// between them stay as they were.
+function makeRoom(frame, was) {
+  const parent = frame.parent;
+  if (!parent || !parent.children) return;
+  const dw = frame.width - was.w, dh = frame.height - was.h, others = parent.children.filter((c) => c !== frame && "width" in c && !c.removed);
+  const across = (c, a0, a1, b0, b1) => c[a0] < b1 && c[a0] + c[a1] > b0;
+  if (dw > 0) for (const c of others) if (c.x >= was.x + was.w - 1 && across(c, "y", "height", frame.y, frame.y + frame.height)) c.x += dw;
+  if (dh > 0) for (const c of others) if (c.y >= was.y + was.h - 1 && across(c, "x", "width", frame.x, frame.x + frame.width)) c.y += dh;
+}
+
+// ---------- diagrams ----------
+
+// Layered layout of a flow, in pure numbers so it can be tested without
+// Figma. nodes: [{id, w, h, diamond}], edges: [{from, to, labelW, labelH}].
+// Returns a box per node, a polyline per edge (the arrow sits on its last
+// point), where each edge's label goes, and the total size. It is worked out
+// left to right; down = true gives the same flow from top to bottom.
+// pull: a box nothing leads into sits in the column just before the boxes it leads to, not in the first one (ERD tables).
+function layoutFlow(nodes, edges, gap, down, pull) {
+  if (down) {
+    // Top to bottom is the same layout turned a quarter: swap the two axes going in and coming out.
+    const t = layoutFlow(nodes.map((n) => Object.assign({}, n, { w: n.h, h: n.w })), edges.map((e) => Object.assign({}, e, { labelW: e.labelH, labelH: e.labelW })), gap, false, pull);
+    return {
+      width: t.height, height: t.width,
+      boxes: t.boxes.map((b) => ({ x: b.y, y: b.x, w: b.h, h: b.w })),
+      edges: t.edges.map((e) => ({ kind: e.kind, points: e.points.map((q) => [q[1], q[0]]), label: { x: e.label.y, y: e.label.x } })),
+    };
+  }
+  const g = gap || 1, GAP_Y = Math.round(32 * g), GAP_X = Math.round(72 * g), LANE = 24, LANE0 = 28, CHANNEL = 12, TIP = 10;
+  const at = new Map(nodes.map((n, i) => [n.id, i]));
+  const E = edges.map((e) => ({ u: at.get(e.from), v: at.get(e.to), lw: e.labelW || 0, lh: e.labelH || 0 }));
+  const out = nodes.map(() => []), inn = nodes.map(() => []);
+  for (const e of E) { out[e.u].push(e); inn[e.v].push(e); }
+
+  // An edge that closes a loop must not rank the flow: it goes around the bottom.
+  const seen = nodes.map(() => 0), order = [];
+  const visit = (u) => {
+    seen[u] = 1;
+    order.push(u);
+    for (const e of out[u]) {
+      if (seen[e.v] === 1) e.kind = "bottom";
+      else if (!seen[e.v]) visit(e.v);
+    }
+    seen[u] = 2;
+  };
+  nodes.forEach((n, u) => seen[u] || visit(u));
+
+  // Column = the longest way there. An edge to the next column runs straight
+  // across the gap; one that skips columns goes over the top, clear of the boxes between.
+  const rank = nodes.map(() => -1);
+  const rankOf = (v) => {
+    if (rank[v] < 0) rank[v] = inn[v].reduce((r, e) => (e.kind ? r : Math.max(r, rankOf(e.u) + 1)), 0);
+    return rank[v];
+  };
+  nodes.forEach((n, v) => rankOf(v));
+  if (pull) {
+    const sources = nodes.map((n, v) => v).filter((v) => !inn[v].some((e) => !e.kind) && out[v].some((e) => !e.kind));
+    for (const v of sources.sort((a, b) => rank[b] - rank[a])) rank[v] = Math.max(rank[v], Math.min(...out[v].filter((e) => !e.kind).map((e) => rank[e.v])) - 1);
+  }
+  for (const e of E) if (!e.kind) e.kind = rank[e.v] - rank[e.u] === 1 ? "direct" : "top";
+  const layers = [];
+  for (const u of order) (layers[rank[u]] = layers[rank[u]] || []).push(u);
+  const direct = (e) => e.kind === "direct";
+  const prev = (u) => inn[u].filter(direct).map((e) => e.u), next = (u) => out[u].filter(direct).map((e) => e.v);
+  const mean = (list, f, fallback) => (list.length ? list.reduce((a, b) => a + f(b), 0) / list.length : fallback);
+
+  // Order inside a column: next to the boxes it connects to, to cut crossings.
+  const pos = nodes.map(() => 0);
+  const index = () => layers.forEach((l) => l.forEach((u, k) => (pos[u] = k)));
+  const sortBy = (l, near) => {
+    const key = new Map(l.map((u) => [u, mean(near(u), (w) => pos[w], pos[u])]));
+    l.sort((a, b) => key.get(a) - key.get(b));
+    index();
+  };
+  index();
+  for (let k = 0; k < 2; k++) {
+    for (let r = 1; r < layers.length; r++) sortBy(layers[r], prev);
+    for (let r = layers.length - 2; r >= 0; r--) sortBy(layers[r], next);
+  }
+
+  // Height in a column: level with what it connects to. Pushing overlaps down
+  // and pushing them up both keep the boxes apart, so their average does too,
+  // and it leaves a parent centered on its children.
+  const y = nodes.map(() => 0);
+  for (const l of layers) l.reduce((t, u) => ((y[u] = t), t + nodes[u].h + GAP_Y), 0);
+  const mid = (u) => y[u] + nodes[u].h / 2;
+  const settle = (l, near) => {
+    const want = l.map((u) => mean(near(u), mid, mid(u)) - nodes[u].h / 2);
+    const down = want.slice(), up = want.slice();
+    for (let k = 1; k < l.length; k++) down[k] = Math.max(down[k], down[k - 1] + nodes[l[k - 1]].h + GAP_Y);
+    for (let k = l.length - 2; k >= 0; k--) up[k] = Math.min(up[k], up[k + 1] - nodes[l[k]].h - GAP_Y);
+    l.forEach((u, k) => (y[u] = (down[k] + up[k]) / 2));
+  };
+  for (let r = 1; r < layers.length; r++) settle(layers[r], prev);
+  for (let r = layers.length - 2; r >= 0; r--) settle(layers[r], next);
+  for (let r = 1; r < layers.length; r++) settle(layers[r], prev);
+  // A decision's first answer goes straight on: its box moves level with the decision, and the boxes beside it make room.
+  nodes.forEach((n, u) => {
+    const first = out[u][0];
+    if (!n.diamond || out[u].length !== 2 || !direct(first)) return;
+    const l = layers[rank[first.v]], k = l.indexOf(first.v);
+    y[first.v] = mid(u) - nodes[first.v].h / 2;
+    for (let j = k + 1; j < l.length; j++) y[l[j]] = Math.max(y[l[j]], y[l[j - 1]] + nodes[l[j - 1]].h + GAP_Y);
+    for (let j = k - 1; j >= 0; j--) y[l[j]] = Math.min(y[l[j]], y[l[j + 1]] - nodes[l[j]].h - GAP_Y);
+  });
+
+  // An edge that skips columns to a box lower than where it starts goes under the boxes instead of over them:
+  // over the top it would have to come down through the lines into the boxes above its own.
+  for (const e of E) if (e.kind === "top" && mid(e.v) > mid(e.u) + 1) e.kind = "under";
+
+  // Every edge leaves a box on its right and enters on its left, and the
+  // edges on one side share it evenly: over-the-top ones uppermost, loops
+  // lowest, the rest ordered by where they lead.
+  const bias = { top: -1e6, direct: 0, under: 1e6, bottom: 1e6 };
+  const share = (list, key, u, set) => list.slice().sort((a, c) => key(a) - key(c))
+    .forEach((e, k) => set(e, y[u] + (nodes[u].h * (k + 1)) / (list.length + 1)));
+  nodes.forEach((n, u) => {
+    share(out[u], (e) => bias[e.kind] + mid(e.v), u, (e, py) => (e.sy = py));
+    share(inn[u], (e) => bias[e.kind] + mid(e.u), u, (e, py) => (e.ty = py));
+  });
+  // The branches of a decision leave from its tips, the way a flowchart is
+  // read: up, straight on, down. Up and down turn right in the free strip
+  // between two boxes of the column (TIP is under half of GAP_Y, so the strip
+  // below one diamond and the strip above the next never share a line).
+  nodes.forEach((n, u) => {
+    const branches = out[u].slice().sort((a, c) => a.sy - c.sy);
+    if (!n.diamond || branches.length < 2 || branches.length > 3) return;
+    // Of two, the one listed first (the main answer) goes straight on; the other turns off at the tip on its side.
+    const ahead = branches.length === 2 ? branches.indexOf(out[u][0]) : 1;
+    branches.forEach((e, k) => {
+      const tip = k === ahead ? 0 : k < ahead ? -1 : 1;
+      e.sy = mid(u) + tip * (n.h / 2 + TIP);
+      if (tip) e.tip = y[u] + (tip < 0 ? 0 : n.h);
+    });
+  });
+  // Straighten: an edge to the next column moves its two ends to one height
+  // where both boxes allow it. Loops and over-the-top edges have no height to
+  // match, so they pack against the top or bottom of the side and leave the
+  // middle to the edges that do. A side with a label on it needs room for the
+  // label between two lines; the entering side has no labels and packs tighter.
+  const EDGE = 8;
+  const straighten = (u, list, mine, theirs, gap) => {
+    const mids = list.filter(direct).sort((a, c) => a[theirs] - c[theirs]);
+    if (!mids.length) return; // only loops here: the even split already centres them
+    const tops = list.filter((e) => e.kind === "top").sort((a, c) => a[mine] - c[mine]);
+    const bots = list.filter((e) => e.kind === "bottom" || e.kind === "under").sort((a, c) => a[mine] - c[mine]);
+    // Into a diamond, an edge aims near the left tip: further up or down it would end on a slope.
+    const inset = nodes[u].diamond && mine === "ty" ? nodes[u].h / 3 : EDGE;
+    const lo = y[u] + inset + tops.length * gap, hi = y[u] + nodes[u].h - inset - bots.length * gap;
+    const at = mids.map((e) => e[theirs]);
+    for (let k = 0; k < at.length; k++) at[k] = Math.max(at[k], k ? at[k - 1] + gap : lo);
+    for (let k = at.length - 1; k >= 0; k--) at[k] = Math.min(at[k], k < at.length - 1 ? at[k + 1] - gap : hi);
+    if (at[0] < lo - 0.5) return; // too many for this side: keep the even split
+    tops.forEach((e, k) => (e[mine] = y[u] + EDGE + k * gap));
+    bots.forEach((e, k) => (e[mine] = y[u] + nodes[u].h - EDGE - (bots.length - 1 - k) * gap));
+    mids.forEach((e, k) => (e[mine] = at[k]));
+  };
+  for (let round = 0; round < 3; round++) {
+    nodes.forEach((n, u) => {
+      // Two labels one above the other need a label's height between their lines; one label needs half of it.
+      const labels = out[u].filter((e) => e.lw).length;
+      if (!out[u].some((e) => e.tip !== undefined)) straighten(u, out[u], "sy", "ty", labels > 1 ? 20 : labels ? 14 : 12);
+      straighten(u, inn[u], "ty", "sy", 12);
+    });
+  }
+  for (const e of E) if (direct(e) && e.tip === undefined && Math.abs(e.sy - e.ty) < 6) e.ty = e.sy; // near-level is drawn level, not with a 3px jog
+  // A branch from a tip whose box lies beyond the tip runs out to that box's level and straight in: one bend, no jog,
+  // unless a box above or below the decision is in the way.
+  for (const e of E) {
+    if (!direct(e) || e.tip === undefined || !(e.sy < e.tip ? e.ty < e.tip - 4 : e.ty > e.tip + 4)) continue;
+    if (!layers[rank[e.u]].some((w) => w !== e.u && e.ty > y[w] - 4 && e.ty < y[w] + nodes[w].h + 4)) e.sy = e.ty;
+  }
+
+  // Vertical runs live in the gaps between columns, never inside one, so no
+  // line crosses a box. Gap g is left of column g; the last is the right margin.
+  // Each run gets its own channel: leaving loops first, entering ones last.
+  const gaps = layers.concat([0]).map(() => ({ label: 0, n: 0 }));
+  // A label starts beside its box. On a branch from a diamond's tip it starts
+  // at the tip instead, over the diamond's own half, and so needs little or no gap.
+  const overhang = (e) => (!e.lw ? 0 : e.tip === undefined ? e.lw : Math.max(0, e.lw - nodes[e.u].w / 2));
+  for (const e of E) gaps[rank[e.u] + 1].label = Math.max(gaps[rank[e.u] + 1].label, overhang(e));
+  for (const e of E) if (!direct(e)) e.c1 = gaps[rank[e.u] + 1].n++;
+  for (const e of E.filter(direct).sort((a, c) => a.sy - c.sy)) if (e.sy !== e.ty) e.c1 = gaps[rank[e.u] + 1].n++;
+  for (const e of E) if (!direct(e)) e.c2 = gaps[rank[e.v]].n++;
+  const colW = layers.map((l) => Math.max.apply(null, l.map((u) => nodes[u].w)));
+  const room = (g) => (g.label ? g.label + 16 : 0);
+  const colX = [0];
+  for (let r = 1; r < layers.length; r++) {
+    colX.push(colX[r - 1] + colW[r - 1] + Math.max(GAP_X, room(gaps[r]) + CHANNEL * (gaps[r].n + 1) + 20));
+  }
+  const channel = (g, k) => (g ? colX[g - 1] + colW[g - 1] + room(gaps[g]) : -CHANNEL * (gaps[0].n + 1) - 12) + CHANNEL * (k + 1);
+  const box = nodes.map((n, u) => ({ x: colX[rank[u]] + (colW[rank[u]] - n.w) / 2, y: y[u], w: n.w, h: n.h }));
+  // Where a level line meets the outline: a diamond narrows away from its middle.
+  const sideX = (u, py, dir) => {
+    const b = box[u], reach = nodes[u].diamond ? 1 - Math.abs((2 * (py - b.y)) / b.h - 1) : 1;
+    return b.x + b.w / 2 + dir * (b.w / 2) * reach;
+  };
+  const top = Math.min.apply(null, y), bottom = Math.max.apply(null, nodes.map((n, u) => y[u] + n.h));
+  // The shortest hop takes the nearest lane, so longer ones wrap around it.
+  const lanes = { top: 0, bottom: 0 }, span = (e) => Math.abs(rank[e.u] - rank[e.v]);
+  for (const e of E.slice().sort((a, c) => span(a) - span(c))) {
+    const b = box[e.u], cx = b.x + b.w / 2, t = [sideX(e.v, e.ty, -1), e.ty];
+    const s = e.tip === undefined ? [[sideX(e.u, e.sy, 1), e.sy]] : [[cx, e.tip], [cx, e.sy]];
+    if (direct(e)) {
+      const c = e.c1 === undefined ? null : channel(rank[e.v], e.c1);
+      e.points = c === null ? s.concat([t]) : s.concat([[c, e.sy], [c, e.ty], t]);
+    } else {
+      const c1 = channel(rank[e.u] + 1, e.c1), c2 = channel(rank[e.v], e.c2);
+      const lane = e.kind === "top" ? top - LANE0 - LANE * lanes.top++ : bottom + LANE0 + LANE * lanes.bottom++;
+      e.points = s.concat([[c1, e.sy], [c1, lane], [c2, lane], [c2, e.ty], t]);
+    }
+    e.label = { x: (e.tip === undefined ? b.x + b.w : cx) + 8, y: e.sy - e.lh / 2 };
+  }
+
+  // Shift everything so the drawing starts at 0,0, on whole pixels.
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  const grow = (x, y2) => { minX = Math.min(minX, x); minY = Math.min(minY, y2); maxX = Math.max(maxX, x); maxY = Math.max(maxY, y2); };
+  for (const b of box) { grow(b.x, b.y); grow(b.x + b.w, b.y + b.h); }
+  for (const e of E) {
+    for (const p of e.points) grow(p[0], p[1]);
+    if (e.lw) { grow(e.label.x, e.label.y); grow(e.label.x + e.lw, e.label.y + e.lh); }
+  }
+  const px = (v) => Math.round(v - minX), py = (v) => Math.round(v - minY);
+  return {
+    width: px(maxX), height: py(maxY),
+    boxes: box.map((b) => ({ x: px(b.x), y: py(b.y), w: b.w, h: b.h })),
+    edges: E.map((e) => ({ kind: e.kind, points: e.points.map((p) => [px(p[0]), py(p[1])]), label: { x: px(e.label.x), y: py(e.label.y) } })),
+  };
+}
+
+// The looks a diagram can be drawn in. The same list as internal/tools/styles.json
+// (a test compares them): the server needs it for callers that name a style,
+// the plugin for the style tab, which works with no server connected.
+const DIAGRAM_PRESETS = [
+  {"id": "clean", "name": "Clean", "def": {"font": "Inter", "bg": "#FFFFFF", "line": "#59636E", "back": "#818B98", "label": "#59636E", "title": "#1F2328", "pillStroke": "#D1D9E0", "lineWeight": 1.5, "tones": {"main": {"fill": "#DDF4FF", "stroke": "#0969DA"}, "error": {"fill": "#FFEBE9", "stroke": "#D1242F"}, "warning": {"fill": "#FFF8C5", "stroke": "#9A6700"}}, "kinds": {"start": {"fill": "#1F2328", "text": "#FFFFFF", "radius": 999}, "end": {"fill": "#FFFFFF", "text": "#1F2328", "stroke": "#1F2328", "weight": 2, "radius": 999}, "step": {"fill": "#FFFFFF", "text": "#1F2328", "stroke": "#818B98", "weight": 1, "radius": 8}, "decision": {"fill": "#F6F8FA", "text": "#1F2328", "stroke": "#59636E", "weight": 1, "radius": 4}}}},
+  {"id": "mono", "name": "Mono", "def": {"font": "Inter", "bg": "#FFFFFF", "line": "#3D3D3D", "back": "#6E6E6E", "label": "#6E6E6E", "title": "#111111", "pillStroke": "#D9D9D9", "lineWeight": 1.5, "tones": {"main": {"fill": "#F2F2F2", "stroke": "#111111", "weight": 2}, "error": {"fill": "#D9D9D9", "stroke": "#111111"}, "warning": {"fill": "#F2F2F2", "stroke": "#6E6E6E"}}, "kinds": {"start": {"fill": "#111111", "text": "#FFFFFF", "radius": 999}, "end": {"fill": "#FFFFFF", "text": "#111111", "stroke": "#111111", "weight": 2, "radius": 999}, "step": {"fill": "#FFFFFF", "text": "#111111", "stroke": "#3D3D3D", "weight": 1, "radius": 2}, "decision": {"fill": "#FFFFFF", "text": "#111111", "stroke": "#3D3D3D", "weight": 1, "radius": 0}}}},
+  {"id": "pastel", "name": "Pastel", "def": {"font": "Inter", "bg": "#FFFDF8", "line": "#475569", "back": "#64748B", "label": "#475569", "title": "#0F172A", "pillStroke": "#E2E8F0", "lineWeight": 1.5, "tones": {"main": {"fill": "#DBEAFE", "stroke": "#2563EB"}, "error": {"fill": "#FEE2E2", "stroke": "#DC2626"}, "warning": {"fill": "#FEF3C7", "stroke": "#B45309"}}, "kinds": {"start": {"fill": "#DCFCE7", "text": "#14532D", "stroke": "#15803D", "weight": 1.5, "radius": 999}, "end": {"fill": "#DCFCE7", "text": "#14532D", "stroke": "#15803D", "weight": 2.5, "radius": 999}, "step": {"fill": "#FFFFFF", "text": "#0F172A", "stroke": "#64748B", "weight": 1, "radius": 12}, "decision": {"fill": "#F1F5F9", "text": "#0F172A", "stroke": "#475569", "weight": 1, "radius": 6}}}},
+  {"id": "dark", "name": "Dark", "def": {"font": "Inter", "bg": "#0D1117", "line": "#9198A1", "back": "#656C76", "label": "#9198A1", "title": "#F0F6FC", "pillStroke": "#3D444D", "lineWeight": 1.5, "tones": {"main": {"fill": "#12233D", "stroke": "#4493F8", "text": "#F0F6FC"}, "error": {"fill": "#2E1A1E", "stroke": "#F85149", "text": "#F0F6FC"}, "warning": {"fill": "#2B2317", "stroke": "#D29922", "text": "#F0F6FC"}}, "kinds": {"start": {"fill": "#F0F6FC", "text": "#0D1117", "radius": 999}, "end": {"fill": "#0D1117", "text": "#F0F6FC", "stroke": "#F0F6FC", "weight": 2, "radius": 999}, "step": {"fill": "#151B23", "text": "#F0F6FC", "stroke": "#656C76", "weight": 1, "radius": 8}, "decision": {"fill": "#151B23", "text": "#F0F6FC", "stroke": "#9198A1", "weight": 1, "radius": 4}}}},
+  {"id": "contrast", "name": "High contrast", "def": {"font": "Inter", "bg": "#FFFFFF", "line": "#000000", "back": "#4D4D4D", "label": "#000000", "title": "#000000", "pillStroke": "#000000", "lineWeight": 2, "tones": {"main": {"fill": "#D6EAF5", "stroke": "#0072B2"}, "error": {"fill": "#FBE3D3", "stroke": "#D55E00"}, "warning": {"fill": "#F0E442", "stroke": "#000000"}}, "kinds": {"start": {"fill": "#000000", "text": "#FFFFFF", "radius": 999}, "end": {"fill": "#FFFFFF", "text": "#000000", "stroke": "#000000", "weight": 3, "radius": 999}, "step": {"fill": "#FFFFFF", "text": "#000000", "stroke": "#000000", "weight": 2, "radius": 4}, "decision": {"fill": "#FFFFFF", "text": "#000000", "stroke": "#000000", "weight": 2, "radius": 2}}}}
+];
+const DIAGRAM_STYLE = DIAGRAM_PRESETS[0].def;
+
+// What the style tab can change on top of a preset.
+const STYLE_OPTS = {
+  size: { s: 0.9, m: 1, l: 1.15 },
+  corner: { square: 2, soft: 10, round: 18 },
+  line: { thin: 1, medium: 1.5, bold: 2.5 },
+  spacing: { tight: 0.75, normal: 1, airy: 1.35 },
+  lanes: { plain: 0, colour: 1 },
+};
+const STYLE_COLORS = ["main", "error", "warning", "decision", "normal"];
+const HEX6 = /^#[0-9a-fA-F]{6}$/;
+
+// UML's start dot and end bullseye are solid and dark: a look whose start is a pale pill with an outline (pastel) gives its outline.
+const dotColor = (S) => S.kinds.start.stroke || S.kinds.start.fill || S.line;
+function mixHex(a, b, t) {
+  const x = hexToRGB(a), y = hexToRGB(b);
+  return "#" + ["r", "g", "b"].map((k) => Math.round((x[k] * t + y[k] * (1 - t)) * 255).toString(16).padStart(2, "0")).join("").toUpperCase();
+}
+
+// One colour per mind map branch (GitHub Primer's scale, its dark-mode steps on a dark background), each kept at
+// 3 : 1 or more against the background (WCAG 1.4.11). A look without colour (mono) gets none: its branches stay grey.
+const BRANCH_HUES = { light: ["#0969DA", "#BC4C00", "#1A7F37", "#8250DF", "#BF3989", "#1B7C83"], dark: ["#4493F8", "#DB6D28", "#3FB950", "#AB7DF8", "#DB61A2", "#39C5CF"] };
+function branchHues(S) {
+  const main = hexToRGB((S.tones.main || {}).stroke || S.line), bg = hexToRGB(S.bg);
+  if (Math.abs(main.r - main.g) < 0.02 && Math.abs(main.g - main.b) < 0.02) return [];
+  return BRANCH_HUES[luminance(bg) < 0.2 ? "dark" : "light"].map((h) => {
+    for (let t = 0.9; contrastRatio(hexToRGB(h), bg) < 3 && t > 0; t -= 0.1) h = mixHex(h, S.title, t);
+    return h;
+  });
+}
+
+// Each type's standard shape for its ordinary node, over the look's: ISO 5807 draws a process as a rectangle, UML a
+// state or an action with rounded corners, BPMN a task rounded; an ERD table, a lifeline head and a page are near square.
+// A look sets the colours; corners the user picked in the style tab win over these.
+const TYPE_CORNER = { userflow: 4, activity: 12, bpmn: 10, state: 12, erd: 4, sequence: 2, sitemap: 2 };
+function lookFor(type, S) {
+  if (!S || !S.kinds || TYPE_CORNER[type] === undefined || (S.customKeys || []).includes("corner")) return S;
+  return Object.assign({}, S, { kinds: Object.assign({}, S.kinds, { step: Object.assign({}, S.kinds.step, { radius: TYPE_CORNER[type] }) }) });
+}
+
+// Keeps only what the style tab may store: the choice comes from the window.
+function cleanStyleChoice(c) {
+  const out = {}, u = (c && c.custom) || {}, custom = {};
+  if (c && DIAGRAM_PRESETS.some((p) => p.id === c.preset)) out.preset = c.preset;
+  for (const k in STYLE_OPTS) if (STYLE_OPTS[k][u[k]] !== undefined) custom[k] = u[k];
+  if (typeof u.font === "string" && u.font.trim() && u.font !== "auto") custom.font = u.font.trim().slice(0, 100);
+  const colors = {};
+  for (const k of STYLE_COLORS) if (u.colors && HEX6.test(u.colors[k] || "")) colors[k] = u.colors[k].toUpperCase();
+  if (Object.keys(colors).length) custom.colors = colors;
+  if (Object.keys(custom).length) out.custom = custom;
+  return out;
+}
+
+// The colours and sizes to draw with for a choice made in the style tab: its
+// preset, with each customised value laid over it.
+function resolveDiagramStyle(choice) {
+  const c = cleanStyleChoice(choice), u = c.custom || {};
+  const preset = DIAGRAM_PRESETS.find((p) => p.id === c.preset) || DIAGRAM_PRESETS[0];
+  const d = JSON.parse(JSON.stringify(preset.def));
+  d.id = preset.id;
+  if (u.font) { d.font = u.font; d.fontFixed = true; }
+  if (u.size) d.scale = STYLE_OPTS.size[u.size];
+  if (u.spacing) d.gap = STYLE_OPTS.spacing[u.spacing];
+  if (u.lanes === "colour") d.laneColors = true;
+  if (u.corner) d.kinds.step.radius = STYLE_OPTS.corner[u.corner];
+  if (u.line) {
+    d.lineWeight = STYLE_OPTS.line[u.line];
+    d.kinds.step.weight = d.kinds.decision.weight = u.line === "bold" ? 2 : 1;
+  }
+  const col = u.colors || {}, tint = (hex) => mixHex(hex, d.bg, 0.14);
+  for (const k of ["main", "error", "warning"]) if (col[k]) d.tones[k] = { fill: tint(col[k]), stroke: col[k] };
+  if (col.decision) Object.assign(d.kinds.decision, { fill: tint(col.decision), stroke: col.decision });
+  if (col.normal) {
+    const c0 = hexToRGB(col.normal), dark = 0.299 * c0.r + 0.587 * c0.g + 0.114 * c0.b < 0.55;
+    Object.assign(d.kinds.step, { fill: col.normal, text: dark ? "#FFFFFF" : "#101828" });
+  }
+  if (c.custom) { d.custom = true; d.customKeys = Object.keys(u); }
+  return d;
+}
+
+// The style tab's choice, kept per user on this computer like the theme.
+let diagramChoice = {};
+const choiceReady = figma.clientStorage.getAsync("diagramStyle").then((c) => { diagramChoice = cleanStyleChoice(c); }, () => {});
+const chosenStyle = () => (diagramChoice.preset || diagramChoice.custom ? resolveDiagramStyle(diagramChoice) : null);
+
+// Fonts to write a diagram in. A preset's font has no Japanese letters, so
+// labels with kana or kanji get a Japanese font unless the user fixed one.
+// Weights are matched to what the family really has ("SemiBold" / "Semi Bold").
+const JP_FONTS = ["Noto Sans JP", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo"];
+async function diagramFonts(S, texts) {
+  let all = [];
+  try { all = await figma.listAvailableFontsAsync(); } catch (e) {} // then: the preset font, as named
+  const stylesOf = (family) => all.filter((f) => f.fontName.family === family).map((f) => f.fontName.style);
+  let family = S.font;
+  if (!S.fontFixed && texts.some((t) => /[\u3040-\u30ff\u3400-\u9fff\uff66-\uff9f]/.test(t))) family = JP_FONTS.find((f) => stylesOf(f).length) || family;
+  const have = stylesOf(family), norm = (x) => x.toLowerCase().replace(/\s/g, "");
+  const pick = (want) => ({ family, style: want.map((w) => have.find((h) => norm(h) === norm(w))).find(Boolean) || have[0] || want[0] });
+  return { text: pick(["Medium", "Regular"]), label: pick(["Regular", "Medium"]), title: pick(["Semi Bold", "Bold", "Medium", "Regular"]) };
+}
+
+// Checks a diagram before anything is drawn, so a bad one leaves no half-made frame.
+function checkDiagram(params) {
+  const type = params.type || "userflow", T = DIAGRAM_TYPES[type];
+  if (!T) throw new Error('type "' + type + '" is not known; use ' + Object.keys(DIAGRAM_TYPES).join(", "));
+  const nodes = params.nodes || [], edges = params.edges || [];
+  if (!nodes.length) throw new Error("nodes is required: at least one {id, label}");
+  if (nodes.length > 200) throw new Error("too many nodes (" + nodes.length + "); split the flow into diagrams of at most 200");
+  const ids = new Set();
+  for (const n of nodes) {
+    if (!n.id || (!n.label && !(DOT_TYPES[type] && DOT_KINDS[n.kind]) && !(type === "screenflow" && n.screen))) throw new Error("every node needs an id and a label" + (type === "screenflow" ? ", or a screen" : ""));
+    if (ids.has(n.id)) throw new Error('node id "' + n.id + '" is used twice');
+    if (n.kind && !T.kinds.includes(n.kind)) throw new Error('node "' + n.id + '" has kind "' + n.kind + '"; ' + (T.kinds.length ? "in a " + type + " diagram use " + T.kinds.join(", ") : "a " + type + " diagram has no kinds, leave it out"));
+    if (n.tone && !DIAGRAM_STYLE.tones[n.tone]) throw new Error('node "' + n.id + '" has tone "' + n.tone + '"; use ' + Object.keys(DIAGRAM_STYLE.tones).join(", ") + ", or leave it out");
+    ids.add(n.id);
+  }
+  for (const e of edges) {
+    for (const end of [e.from, e.to]) if (!ids.has(end)) throw new Error('edge ' + e.from + " → " + e.to + ' names "' + end + '", which is not a node id');
+  }
+  checkDiagramType(type, nodes, edges);
+  return { type, nodes, edges };
+}
+
+// Holes in the flow itself, for the caller to take back to whoever owns the
+// flow. They are about the model, not the drawing: nothing here is fixed by
+// moving a box.
+function diagramWarnings(nodes, edges) {
+  const w = [], name = (n) => '"' + n.label + '"';
+  const outs = (n) => edges.filter((e) => e.from === n.id), ins = (n) => edges.filter((e) => e.to === n.id && e.from !== n.id);
+  for (const n of nodes) {
+    const kind = n.kind || "step", o = outs(n);
+    if (kind === "decision") {
+      if (o.length < 2) w.push("Decision " + name(n) + " has " + o.length + " way" + (o.length === 1 ? "" : "s") + " out; a question needs at least two answers");
+      else if (o.some((e) => !e.label)) w.push("Decision " + name(n) + " has a branch with no label, so the reader cannot tell which answer it is");
+    } else if (kind === "end") {
+      if (o.length) w.push("End " + name(n) + " has an arrow leaving it");
+    } else if (!o.length) w.push(name(n) + " leads nowhere: where does the user go next, or is it an end?");
+    if (kind !== "start" && !ins(n).length && n !== nodes[0]) w.push(name(n) + " cannot be reached: no arrow points at it");
+  }
+  if (!nodes.some((n) => n.kind === "start")) w.push("No start: mark where the user enters the flow");
+  if (!nodes.some((n) => n.kind === "end")) w.push("No end: mark where the flow is finished");
+  return w;
+}
+
+// The model behind create_diagram, from whichever form the caller used.
+function diagramSpec(params) {
+  let p = params;
+  if (params.mermaid) {
+    if ((params.nodes && params.nodes.length) || (params.edges && params.edges.length)) throw new Error("pass either mermaid or nodes and edges, not both");
+    // The diagram's first word says what it is; a flowchart can be drawn as a userflow or an activity.
+    const head = mermaidKind(params.mermaid), flow = head === "flowchart", type = params.type || (flow ? "userflow" : head);
+    const ok = flow ? type === "userflow" || type === "activity" : type === head;
+    if (!MERMAID_READ[head] || !ok) throw new Error("mermaid is read as a flowchart (userflow, activity), sequenceDiagram (sequence), stateDiagram (state) or erDiagram (erd); this one starts with " + (head || "nothing known") + (params.type ? ", not a " + params.type : ""));
+    p = Object.assign({}, params, { type }, MERMAID_READ[head](params.mermaid));
+  }
+  // tone "none" is how an update takes a tone away again
+  p = Object.assign({}, p, { nodes: (p.nodes || []).map((n) => (n.tone === "none" ? Object.assign({}, n, { tone: undefined }) : n)) });
+  const { type, nodes, edges } = checkDiagram(p);
+  // style_def comes from the server: the look the caller or the user chose, as the colours to draw with
+  if (p.direction && p.direction !== "down" && p.direction !== "right") throw new Error('direction "' + p.direction + '" is not known; use down or right');
+  const fragments = checkFragments(type, p.fragments || [], edges), notation = p.notation || "";
+  if (notation && !(NOTATIONS[type] || []).includes(notation)) throw new Error('notation "' + notation + '" is not known for ' + type + (NOTATIONS[type] ? "; use " + NOTATIONS[type].join(", ") : ": only erd and architecture have notations"));
+  return { type, title: p.title || "", nodes, edges, fragments, notation, notes: p.notes || [], style: p.style_def || null, direction: p.direction || p.mermaidDirection || "" };
+}
+
+// The drawing conventions a type can follow. erd: crow's feet (default), UML multiplicities written at the ends, or
+// architecture: plain, or the C4 model's colours.
+const NOTATIONS = { erd: ["crowsfoot", "uml"], architecture: ["plain", "c4"] };
+
+// A sequence diagram's combined fragments (UML 2.5 §17.6): a box round a run of messages, its operator in the corner.
+// first and last are message indexes (0-based, inclusive); else starts another operand at a message, with its guard.
+const FRAGMENT_KINDS = ["alt", "opt", "loop", "par", "break", "critical"];
+function checkFragments(type, list, edges) {
+  if (!list.length) return [];
+  if (type !== "sequence") throw new Error("fragments belong to a sequence diagram; a " + type + " diagram has none");
+  const out = list.map((f, i) => {
+    const name = 'fragment ' + i + ' (' + (f.kind || "?") + ')';
+    if (!FRAGMENT_KINDS.includes(f.kind)) throw new Error(name + ": kind is one of " + FRAGMENT_KINDS.join(", "));
+    if (!(Number.isInteger(f.first) && Number.isInteger(f.last) && f.first >= 0 && f.last >= f.first && f.last < edges.length))
+      throw new Error(name + ": first and last are message indexes, 0 to " + (edges.length - 1) + ", first not after last");
+    const ops = (f.else || []).map((o) => {
+      if (!(Number.isInteger(o.at) && o.at > f.first && o.at <= f.last)) throw new Error(name + ": an else starts at a message inside the fragment, after its first (" + (f.first + 1) + " to " + f.last + ")");
+      return o.label ? { at: o.at, label: o.label } : { at: o.at };
+    }).sort((a, b) => a.at - b.at);
+    const g = { kind: f.kind, first: f.first, last: f.last };
+    if (f.label) g.label = f.label;
+    if (ops.length) g.else = ops;
+    return g;
+  });
+  // Two fragments either nest or stay apart: one cannot start inside another and end outside it.
+  for (const a of out) for (const b of out) if (a !== b && a.first < b.first && b.first <= a.last && b.last > a.last)
+    throw new Error("fragments " + a.kind + " (" + a.first + "-" + a.last + ") and " + b.kind + " (" + b.first + "-" + b.last + ") overlap; one must lie inside the other or after it");
+  return out;
+}
+
+// Reads a Mermaid flowchart into nodes and edges. It takes what a flow needs
+// (boxes, questions, ends, arrows with labels) and reports every line it
+// could not read instead of dropping it; colours and layout hints are skipped,
+// since the drawing has its own.
+function parseMermaidFlow(source) {
+  const ID = "[\\w\\u00C0-\\uFFFF]+";
+  const nodeRe = new RegExp("\\s*(" + ID + ")\\s*(?:\\(\\[([^\\]]*)\\]\\)|\\(\\(([^)]*)\\)\\)|\\[\\[([^\\]]*)\\]\\]|\\[([^\\]]*)\\]|\\{([^}]*)\\}|\\(([^)]*)\\))?(?::::([\\w-]+))?", "y");
+  const edgeRe = /\s*(?:(?:-->|---|-\.->|==>|--o|--x)|(?:--|-\.|==)\s*([^|>]*?)\s*(?:-->|\.->|==>))\s*(?:\|([^|]*)\|)?/y;
+  const clean = (t) => t.trim().replace(/^"(.*)"$/, "$1").replace(/<br\s*\/?>/gi, " ").trim();
+  const nodes = new Map(), edges = [], notes = [];
+  const readNode = (line, at) => {
+    nodeRe.lastIndex = at;
+    const m = nodeRe.exec(line);
+    if (!m) return null;
+    const label = [m[2], m[3], m[4], m[5], m[6], m[7]].find((t) => t !== undefined);
+    const n = nodes.get(m[1]) || { id: m[1], label: m[1] };
+    if (label !== undefined) {
+      n.label = clean(label) || m[1];
+      n.shape = m[6] !== undefined ? "decision" : m[2] !== undefined || m[3] !== undefined ? "terminal" : "step";
+    }
+    if (m[8] && DIAGRAM_STYLE.tones[m[8]]) n.tone = m[8];
+    nodes.set(m[1], n);
+    return { id: m[1], end: nodeRe.lastIndex };
+  };
+  source.split("\n").forEach((whole, i) => whole.replace(/%%.*$/, "").split(";").forEach((raw) => {
+    const line = raw.trim();
+    if (!line || /^(flowchart|graph|classDef|style|linkStyle|subgraph|end|direction|click)\b/.test(line)) return;
+    const cls = /^class\s+([^\s].*?)\s+([\w-]+)$/.exec(line);
+    if (cls) {
+      if (DIAGRAM_STYLE.tones[cls[2]]) for (const id of cls[1].split(",")) if (nodes.has(id.trim())) nodes.get(id.trim()).tone = cls[2];
+      return;
+    }
+    let from = readNode(line, 0), at = from ? from.end : 0;
+    while (from) {
+      edgeRe.lastIndex = at;
+      const e = edgeRe.exec(line);
+      if (!e || e[0].trim() === "") break;
+      const to = readNode(line, edgeRe.lastIndex);
+      if (!to) break;
+      const label = clean(e[2] || e[1] || "");
+      edges.push(label ? { from: from.id, to: to.id, label } : { from: from.id, to: to.id });
+      from = to;
+      at = to.end;
+    }
+    if (!from || line.slice(at).trim()) notes.push("Mermaid line " + (i + 1) + " was not understood and is not in the drawing: " + line);
+  }));
+  // Mermaid has one rounded shape for both ends of a flow: which end it is shows in the arrows.
+  const list = Array.from(nodes.values()).map((n) => {
+    // One the flow leaves from is a start, also when a later step loops back to it.
+    const kind = n.shape === "decision" ? "decision" : n.shape !== "terminal" ? "step" : edges.some((e) => e.from === n.id) ? "start" : "end";
+    return n.tone ? { id: n.id, label: n.label, kind, tone: n.tone } : { id: n.id, label: n.label, kind };
+  });
+  // The flowchart's own direction is kept, unless the caller asks for one.
+  const dir = /^\s*(?:flowchart|graph)\s+(TD|TB|BT|LR|RL)\b/m.exec(source);
+  return { nodes: list, edges, notes, mermaidDirection: dir ? (dir[1] === "LR" || dir[1] === "RL" ? "right" : "down") : "" };
+}
+
+// The kind of a Mermaid diagram, from its first line that is not a comment or a front-matter block.
+function mermaidKind(source) {
+  const line = source.replace(/^\s*---[\s\S]*?\n---\s*\n/, "").split("\n").map((l) => l.replace(/%%.*$/, "").trim()).find(Boolean) || "";
+  const w = (/^[\w-]+/.exec(line) || [""])[0];
+  // A flowchart pasted without its first line still reads as one: it starts with an arrow between two boxes.
+  return w === "flowchart" || w === "graph" || (/--|==|-\./.test(line) && !/^[A-Za-z]+Diagram/.test(w)) ? "flowchart" : w === "sequenceDiagram" ? "sequence" : /^stateDiagram/.test(w) ? "state" : w === "erDiagram" ? "erd" : w;
+}
+const MERMAID_READ = { flowchart: (s) => parseMermaidFlow(s), sequence: (s) => parseMermaidSequence(s), state: (s) => parseMermaidState(s), erd: (s) => parseMermaidER(s) };
+// The lines of a Mermaid source with what every reader skips taken out: comments, the header, the front matter.
+const mermaidLines = (source) => source.replace(/^\s*---[\s\S]*?\n---\s*\n/, "").split("\n").map((l, i) => ({ i: i + 1, line: l.replace(/%%.*$/, "").trim() })).filter((x) => x.line).slice(1);
+const unquote = (t) => (t || "").trim().replace(/^"(.*)"$/, "$1").replace(/<br\s*\/?>/gi, " ").trim();
+
+// A Mermaid sequenceDiagram: participants and actors in order, messages top to bottom. A dashed arrow (-->>, --), --x)
+// is an answer. alt, opt, loop, par, break and critical become fragments; rect and box only colour, and are skipped.
+function parseMermaidSequence(source) {
+  const nodes = new Map(), edges = [], notes = [], fragments = [], open = [];
+  const who = (id, label, kind) => {
+    const n = nodes.get(id) || { id, label: id };
+    if (label) n.label = label;
+    if (kind === "actor") n.kind = "actor";
+    nodes.set(id, n);
+    return id;
+  };
+  for (const { i, line } of mermaidLines(source)) {
+    let m;
+    if ((m = /^(participant|actor)\s+(.+?)(?:\s+as\s+(.+))?$/.exec(line))) { who(m[2].trim(), unquote(m[3]), m[1]); continue; }
+    if ((m = /^([^\s:+\-<>]+?)\s*(--?>>|--?>|--?x|--?\)|<<--?>>)\s*([+-]?)\s*([^\s:+\-]+?)\s*(?::\s*(.*))?$/.exec(line))) {
+      const e = { from: who(m[1]), to: who(m[4]), label: unquote(m[5]) };
+      if (!e.label) delete e.label;
+      if (m[2].startsWith("--")) e.kind = "reply";
+      else if (m[2] === "-)") e.kind = "async";
+      edges.push(e);
+      continue;
+    }
+    if ((m = /^(alt|opt|loop|par|critical|break|rect|box)\b\s*(.*)$/.exec(line))) {
+      open.push(FRAGMENT_KINDS.includes(m[1]) ? { kind: m[1], label: unquote(m[2]), first: edges.length, else: [], line: i } : { line: i });
+      continue;
+    }
+    if ((m = /^(else|and|option)\b\s*(.*)$/.exec(line))) {
+      const f = open[open.length - 1];
+      if (f && f.kind) f.else.push({ at: edges.length, label: unquote(m[2]) });
+      else notes.push("Mermaid line " + i + " has " + m[1] + " outside alt, par or critical and is skipped");
+      continue;
+    }
+    if (/^end\b/.test(line)) {
+      const f = open.pop();
+      if (f && f.kind) {
+        const g = { kind: f.kind, first: f.first, last: edges.length - 1 };
+        if (f.label) g.label = f.label;
+        const ops = f.else.filter((o) => o.at > f.first && o.at < edges.length).map((o) => (o.label ? o : { at: o.at }));
+        if (ops.length) g.else = ops;
+        if (g.last >= g.first) fragments.push(g);
+        else notes.push("The " + f.kind + " block at Mermaid line " + f.line + " holds no message and is not drawn");
+      }
+      continue;
+    }
+    if (/^(autonumber|activate|deactivate|title|create|destroy|links?)\b/.test(line)) continue;
+    if (/^note\b/i.test(line)) { notes.push("Mermaid line " + i + " is a note, which a sequence diagram here does not draw: " + line); continue; }
+    notes.push("Mermaid line " + i + " was not understood and is not in the drawing: " + line);
+  }
+  if (open.length) notes.push("A block opened at Mermaid line " + open[open.length - 1].line + " has no end and is not drawn");
+  // Outer fragments first, so a frame is drawn under the ones inside it.
+  fragments.sort((a, b) => a.first - b.first || b.last - a.last);
+  return { nodes: Array.from(nodes.values()), edges, notes, fragments };
+}
+
+// A Mermaid stateDiagram: [*] is the start where it leads out and the end where it is led into. A state inside a
+// composite state is drawn beside the others, and a note says so.
+function parseMermaidState(source) {
+  const nodes = new Map(), edges = [], notes = [], nested = [];
+  let depth = 0, dir = "";
+  const state = (id) => {
+    if (id === "[*]") return null;
+    if (!nodes.has(id)) nodes.set(id, { id, label: id });
+    return id;
+  };
+  for (const { i, line } of mermaidLines(source)) {
+    let m;
+    if ((m = /^direction\s+(TB|TD|BT|LR|RL)$/.exec(line))) { if (!depth) dir = /LR|RL/.test(m[1]) ? "right" : "down"; continue; }
+    if ((m = /^state\s+"([^"]*)"\s+as\s+(\S+?)\s*(\{)?$/.exec(line))) { state(m[2]); nodes.get(m[2]).label = m[1]; if (m[3]) { depth++; nested.push(m[2]); } continue; }
+    if ((m = /^state\s+(\S+?)\s*(<<\w+>>)?\s*(\{)?$/.exec(line))) { state(m[1]); if (m[3]) { depth++; nested.push(m[1]); } continue; }
+    if (line === "}") { depth = Math.max(0, depth - 1); continue; }
+    if ((m = /^(\[\*\]|[^\s:-]+)\s*-->\s*(\[\*\]|[^\s:]+)\s*(?::\s*(.*))?$/.exec(line))) {
+      const from = m[1] === "[*]" ? (nodes.has("__start") || nodes.set("__start", { id: "__start", kind: "start" }), "__start") : state(m[1]);
+      const to = m[2] === "[*]" ? (nodes.has("__end") || nodes.set("__end", { id: "__end", kind: "end" }), "__end") : state(m[2]);
+      edges.push(m[3] ? { from, to, label: m[3].trim() } : { from, to });
+      continue;
+    }
+    if ((m = /^([^\s:]+)\s*:\s*(.+)$/.exec(line))) { state(m[1]); nodes.get(m[1]).label = m[2].trim(); continue; }
+    if (/^(note|end note|classDef|class|style|click|---)\b/.test(line) || line === "--") continue;
+    notes.push("Mermaid line " + i + " was not understood and is not in the drawing: " + line);
+  }
+  if (nested.length) notes.push("Composite state" + (nested.length > 1 ? "s " : " ") + nested.join(", ") + " is drawn as a plain state, with the states inside it beside it");
+  // The start first and the end last, so the drawing reads from one to the other.
+  const list = Array.from(nodes.values()).sort((a, b) => (a.kind === "start" ? -1 : b.kind === "start" ? 1 : a.kind === "end" ? 1 : b.kind === "end" ? -1 : 0));
+  return { nodes: list, edges, notes, mermaidDirection: dir };
+}
+
+// A Mermaid erDiagram: entities with their attributes, and relations whose crow's feet become the cardinality.
+const ER_LEFT = { "||": "1", "|o": "0..1", "o|": "0..1", "}|": "1..N", "|{": "1..N", "}o": "0..N", "o{": "0..N" };
+function parseMermaidER(source) {
+  const nodes = new Map(), edges = [], notes = [];
+  let open = null;
+  const table = (id, label) => {
+    if (!nodes.has(id)) nodes.set(id, { id, label: id, fields: [] });
+    if (label) nodes.get(id).label = label;
+    return nodes.get(id);
+  };
+  const name = (t) => { const m = /^([\w-]+|"[^"]+")(?:\[([^\]]+)\])?$/.exec(t.trim()); return m && { id: unquote(m[1]), label: m[2] && unquote(m[2]) }; };
+  for (const { i, line } of mermaidLines(source)) {
+    let m;
+    if (open) {
+      if (line === "}") { open = null; continue; }
+      if ((m = /^([\w(),\[\]-]+)\s+([\w-]+)((?:\s+(?:PK|FK|UK)\s*,?)*)\s*(?:"[^"]*")?$/.exec(line))) {
+        const f = { name: m[2], type: m[1] }, keys = m[3].toUpperCase();
+        if (/PK/.test(keys)) f.key = "pk"; else if (/FK/.test(keys)) f.key = "fk";
+        open.fields.push(f);
+      } else notes.push("Mermaid line " + i + " is not an attribute (type name PK|FK) and is not in the drawing: " + line);
+      continue;
+    }
+    if ((m = /^(.+?)\s*\{$/.exec(line)) && name(m[1])) { const n = name(m[1]); open = table(n.id, n.label); continue; }
+    if ((m = /^(\S+)\s+([|}o][|o])(--|\.\.)([|o][|{o])\s+(\S+)\s*(?::\s*(.*))?$/.exec(line)) && name(m[1]) && name(m[5])) {
+      const a = name(m[1]), b = name(m[5]), words = unquote(m[6]);
+      table(a.id, a.label);
+      table(b.id, b.label);
+      edges.push(Object.assign({ from: a.id, to: b.id, label: ER_LEFT[m[2]] + " : " + ER_LEFT[m[4]] + (words ? " " + words : "") }, m[3] === ".." ? { kind: "non-identifying" } : null));
+      continue;
+    }
+    if ((m = /^([\w-]+)$/.exec(line))) { table(m[1]); continue; }
+    if (/^(direction|style|classDef|class)\b/.test(line)) continue;
+    notes.push("Mermaid line " + i + " was not understood and is not in the drawing: " + line);
+  }
+  return { nodes: Array.from(nodes.values()).map((n) => (n.fields.length ? n : { id: n.id, label: n.label })), edges, notes };
+}
+
+// What a diagram frame remembers about its flow. Text the user retyped on
+// the canvas wins over what was stored: the picture is what they approved.
+async function loadDiagram(frame) {
+  let d = null;
+  try {
+    d = JSON.parse(frame.getPluginData("diagram"));
+  } catch (e) {}
+  if (!d || !d.nodes) throw new Error("node " + frame.id + ' is not a diagram drawn by create_diagram (pass the frame id it returned)');
+  if (d.scene) return retyped(frame, { type: d.type, title: d.title || "", nodes: d.nodes, edges: d.edges, fragments: d.fragments || [], notation: d.notation || "", style: d.style || null, direction: d.direction || "" }, d.nodeLayers || (d.layers && d.layers.nodes) || {});
+  const shown = async (id, fallback) => {
+    const layer = id ? await figma.getNodeByIdAsync(id) : null;
+    const t = layer && layer.children && layer.children.find((c) => c.type === "TEXT");
+    return t && t.characters ? t.characters : fallback;
+  };
+  const nodes = [], edges = [];
+  for (const n of d.nodes) {
+    const one = { id: n.id, label: await shown(n.node, n.label), kind: n.kind };
+    if (n.tone) one.tone = n.tone;
+    nodes.push(one);
+  }
+  for (const e of d.edges) {
+    const label = await shown(e.labelNode, e.label);
+    edges.push(label ? { from: e.from, to: e.to, label } : { from: e.from, to: e.to });
+  }
+  // A flow drawn before directions existed ran left to right, and keeps doing so.
+  return { type: d.type || "userflow", title: d.title || "", nodes, edges, style: d.style || null, direction: d.direction === undefined ? "right" : d.direction };
+}
+
+// Wording the user retyped on the canvas, taken into the model so a redraw keeps it. Each text layer is named after
+// what was drawn, and Figma leaves a name alone when the words change: a name that differs from the words is an edit.
+// A text inside a node's group belongs to that node; the rest (title, lane and tier names, line labels, guards) is
+// matched by its old wording across the diagram. «include» and [guard] are matched without their marks.
+async function retyped(frame, d, nodeLayers) {
+  const owner = new Map(Object.keys(nodeLayers).map((id) => [nodeLayers[id], id])), edits = [];
+  const walk = (n, who) => {
+    const mine = owner.has(n.id) ? owner.get(n.id) : who;
+    if (n.type === "TEXT" && n.name && n.characters !== undefined && n.characters !== n.name && n.characters.trim()) edits.push({ node: mine, from: n.name, to: n.characters });
+    for (const c of n.children || []) walk(c, mine);
+  };
+  for (const c of frame.children || []) walk(c, null);
+  if (!edits.length) return d;
+  const swap = (v, from, to) => {
+    if (typeof v !== "string" || !v) return v;
+    if (v === from) return to;
+    for (const [a, b] of [["«", "»"], ["[", "]"]]) {
+      if (from.startsWith(a) && from.endsWith(b) && v === from.slice(a.length, -b.length)) return to.replace(new RegExp("^\\" + a + "|\\" + b + "$", "g"), "").trim();
+    }
+    // An ERD line shows only the words after its cardinality.
+    return v.endsWith(" " + from) && erdEnds(v) ? v.slice(0, v.length - from.length) + to : v;
+  };
+  const nodes = d.nodes.map((n) => Object.assign({}, n, n.fields ? { fields: n.fields.map((f) => Object.assign({}, f)) } : null)), edges = d.edges.map((e) => Object.assign({}, e));
+  const fragments = (d.fragments || []).map((f) => Object.assign({}, f, f.else ? { else: f.else.map((o) => Object.assign({}, o)) } : null));
+  let title = d.title;
+  for (const { node, from, to } of edits) {
+    if (node) {
+      const n = nodes.find((x) => x.id === node);
+      if (!n) continue;
+      if (n.label === undefined && n.screen) n.label = to; // a screen named after its frame, renamed on the canvas
+      for (const key of ["label", "note"]) n[key] = swap(n[key], from, to);
+      for (const f of n.fields || []) for (const key of ["name", "type", "text"]) f[key] = swap(f[key], from, to);
+    } else {
+      title = swap(title, from, to);
+      for (const n of nodes) for (const key of ["group", "pool"]) n[key] = swap(n[key], from, to);
+      for (const e of edges) e.label = swap(e.label, from, to);
+      for (const f of fragments) { f.label = swap(f.label, from, to); for (const o of f.else || []) o.label = swap(o.label, from, to); }
+    }
+  }
+  const clean = (o) => { for (const k in o) if (o[k] === undefined) delete o[k]; return o; };
+  return Object.assign({}, d, { title, nodes: nodes.map(clean), edges: edges.map(clean), fragments: fragments.map(clean) });
+}
+
+// Draws a checked flow into frame, which is empty: new, or cleared for a redraw.
+async function drawDiagram(frame, spec) {
+  const scene = DIAGRAM_TYPES[spec.type].scene && DIAGRAM_TYPES[spec.type].scene(spec);
+  if (scene) return drawScene(frame, spec, scene);
+  const { nodes, edges, title } = spec;
+  const S = lookFor(spec.type, spec.style && spec.style.kinds && spec.style.tones ? spec.style : DIAGRAM_STYLE), PAD = 40;
+  const fonts = await diagramFonts(S, nodes.map((n) => n.label).concat(edges.map((e) => e.label || ""), title));
+  for (const k in fonts) await figma.loadFontAsync(fonts[k]);
+  const px = (n) => Math.round(n * (S.scale || 1));
+  const solid = (hex) => [{ type: "SOLID", color: hexToRGB(hex) }];
+  const text = (chars, font, size, color, maxWidth) => {
+    const t = figma.createText();
+    t.fontName = font;
+    t.fontSize = size;
+    t.characters = chars;
+    t.fills = solid(color);
+    if (maxWidth && t.width > maxWidth) {
+      t.textAlignHorizontal = "CENTER";
+      t.textAutoResize = "HEIGHT";
+      t.resize(maxWidth, t.height);
+    }
+    return t;
+  };
+  frame.name = title || DIAGRAM_TYPES[spec.type].name;
+  frame.fills = solid(S.bg);
+  frame.cornerRadius = 16;
+
+  const down = flowsDown(spec);
+  // UML's initial node (a filled dot) and final node (a bullseye), named beside it on the side no line uses:
+  // before a start (lines leave after it), after an end (lines arrive before it). Lines meet the dot itself.
+  const umlTerminal = (n, kind) => {
+    const f = figma.createFrame(), dark = dotColor(S);
+    f.name = n.label || kind;
+    f.layoutMode = down ? "VERTICAL" : "HORIZONTAL";
+    f.primaryAxisSizingMode = f.counterAxisSizingMode = "AUTO";
+    f.counterAxisAlignItems = "CENTER";
+    f.itemSpacing = 6;
+    f.fills = [];
+    const dot = figma.createFrame();
+    dot.name = kind === "start" ? "Initial" : "Final";
+    dot.resize(24, 24);
+    dot.fills = [];
+    const ring = figma.createEllipse();
+    ring.resize(24, 24);
+    if (kind === "start") ring.fills = solid(dark);
+    else {
+      ring.fills = solid(S.bg);
+      ring.strokes = solid(dark);
+      ring.strokeWeight = 2;
+      const core = figma.createEllipse();
+      core.resize(12, 12);
+      core.fills = solid(dark);
+      dot.appendChild(ring);
+      dot.appendChild(core);
+      core.x = core.y = 6;
+    }
+    if (kind === "start") dot.appendChild(ring);
+    const parts = n.label ? [text(n.label, fonts.text, px(12), S.label, px(160)), dot] : [dot];
+    (kind === "start" ? parts : parts.reverse()).forEach((c) => f.appendChild(c));
+    frame.appendChild(f);
+    return f;
+  };
+  // Boxes first: the layout needs their real sizes, which only Figma knows.
+  const degree = (id) => Math.max(edges.filter((e) => e.from === id).length, edges.filter((e) => e.to === id).length);
+  const made = nodes.map((n) => {
+    const kind = n.kind || "step", k = Object.assign({}, S.kinds[kind], kind === "step" || kind === "decision" ? S.tones[n.tone] : null);
+    if (spec.type === "activity" && (kind === "start" || kind === "end")) return umlTerminal(n, kind);
+    const label = text(n.label, fonts.text, px(14), k.text, px(200));
+    const room = 18 * (degree(n.id) + 1); // every edge on a side gets its own spot, with space for a label
+    const roomW = down ? room : 0, roomH = down ? 0 : room; // edges share the top and bottom when the flow runs down
+    const f = figma.createFrame();
+    f.name = n.label;
+    f.layoutMode = "HORIZONTAL";
+    f.primaryAxisSizingMode = f.counterAxisSizingMode = "AUTO"; // hug the text
+    f.primaryAxisAlignItems = "CENTER";
+    f.counterAxisAlignItems = "CENTER";
+    if (kind === "decision") {
+      // The text has to fit inside the diamond, which is half the area of its box.
+      const h = Math.max(2 * label.height + 24, roomH), w = Math.max(96, roomW, Math.ceil(label.width / (1 - label.height / h)) + 16);
+      f.primaryAxisSizingMode = "FIXED";
+      f.counterAxisSizingMode = "FIXED";
+      f.resize(w, h);
+      f.fills = [];
+      const d = figma.createPolygon();
+      d.pointCount = 4;
+      d.name = "Diamond";
+      d.resize(w, h);
+      d.fills = solid(k.fill);
+      d.strokes = solid(k.stroke);
+      d.cornerRadius = k.radius;
+      f.appendChild(d);
+      d.layoutPositioning = "ABSOLUTE";
+      d.x = 0;
+      d.y = 0;
+      d.constraints = { horizontal: "SCALE", vertical: "SCALE" };
+    } else {
+      f.paddingLeft = f.paddingRight = 20;
+      f.paddingTop = f.paddingBottom = 12;
+      f.minWidth = Math.max(96, roomW);
+      if (roomH) f.minHeight = roomH;
+      f.fills = solid(k.fill);
+      f.cornerRadius = k.radius;
+      if (k.stroke) {
+        f.strokes = solid(k.stroke);
+        f.strokeWeight = k.weight;
+      }
+    }
+    f.appendChild(label);
+    frame.appendChild(f);
+    return f;
+  });
+  // A label sits on its line, on a patch of background so the line does not run through the words.
+  const labels = edges.map((e) => {
+    if (!e.label) return null;
+    const f = figma.createFrame();
+    f.name = e.label;
+    f.layoutMode = "HORIZONTAL";
+    f.primaryAxisSizingMode = f.counterAxisSizingMode = "AUTO";
+    f.paddingLeft = f.paddingRight = 8;
+    f.paddingTop = f.paddingBottom = 2;
+    f.cornerRadius = 999;
+    f.fills = solid(S.bg);
+    f.strokes = solid(S.pillStroke || "#EAECF0");
+    f.appendChild(text(e.label, fonts.label, px(12), S.title));
+    frame.appendChild(f);
+    return f;
+  });
+
+  const lay = layoutFlow(
+    nodes.map((n, i) => ({ id: n.id, w: made[i].width, h: made[i].height, diamond: n.kind === "decision" })),
+    edges.map((e, i) => ({ from: e.from, to: e.to, labelW: labels[i] ? labels[i].width : 0, labelH: labels[i] ? labels[i].height : 0 })),
+    S.gap, down,
+  );
+  let top = PAD;
+  if (title) {
+    const t = text(title, fonts.title, px(18), S.title);
+    frame.appendChild(t);
+    t.x = PAD;
+    t.y = PAD;
+    top += t.height + 24;
+  }
+  made.forEach((f, i) => { f.x = PAD + lay.boxes[i].x; f.y = top + lay.boxes[i].y; });
+  const lines = [];
+  for (let i = 0; i < edges.length; i++) {
+    const pts = lay.edges[i].points, x0 = Math.min.apply(null, pts.map((p) => p[0])), y0 = Math.min.apply(null, pts.map((p) => p[1]));
+    const v = figma.createVector();
+    v.name = edges[i].from + " → " + edges[i].to;
+    frame.insertChild(0, v); // under the boxes and labels
+    await v.setVectorNetworkAsync({
+      vertices: pts.map((p, k) => ({ x: p[0] - x0, y: p[1] - y0, strokeCap: k === pts.length - 1 ? "ARROW_EQUILATERAL" : "NONE", cornerRadius: 0 })),
+      segments: pts.slice(1).map((p, k) => ({ start: k, end: k + 1 })),
+      regions: [],
+    });
+    v.x = PAD + x0;
+    v.y = top + y0;
+    // A way back is dashed and paler, so the way forward reads first; a way into an error is the error's colour.
+    const back = lay.edges[i].kind === "bottom", target = nodes.find((n) => n.id === edges[i].to);
+    v.strokes = solid(target.tone === "error" ? S.tones.error.stroke : back ? S.back : S.line);
+    v.strokeWeight = S.lineWeight || 1.5;
+    if (back) v.dashPattern = [6, 4];
+    v.fills = [];
+    lines.push(v);
+    if (labels[i]) { labels[i].x = PAD + lay.edges[i].label.x; labels[i].y = top + lay.edges[i].label.y; }
+  }
+  frame.resize(Math.max(lay.width, 1) + 2 * PAD, lay.height + top + PAD);
+  // What connects to what, kept on the frame: the layers alone do not say it.
+  frame.setPluginData("diagram", JSON.stringify({
+    type: spec.type, title, style: spec.style, direction: spec.direction,
+    nodes: nodes.map((n, i) => ({ id: n.id, label: n.label, kind: n.kind || "step", tone: n.tone || "", node: made[i].id })),
+    edges: edges.map((e, i) => ({ from: e.from, to: e.to, label: e.label || "", node: lines[i].id, labelNode: labels[i] ? labels[i].id : "" })),
+  }));
+  const ids = {};
+  nodes.forEach((n, i) => (ids[n.id] = made[i].id));
+  const out = Object.assign(summarize(frame), { nodes: ids, edges: edges.length });
+  const warnings = spec.notes.concat(diagramWarnings(nodes, edges));
+  if (warnings.length) out.warnings = warnings;
+  return out;
+}
+
+// ---------- more diagram types ----------
+//
+// Every type but the plain flow is laid out in numbers first: a "scene", a
+// list of boxes, texts and lines with their positions. The scene functions
+// never touch Figma (text sizes come from the measure function m), so they
+// run in tests and can be drawn elsewhere; drawScene then paints one.
+
+// What each type accepts. kinds: the node kinds it knows, the first being the
+// default. scene: who lays it out (none: the flow layout of drawDiagram).
+const DIAGRAM_TYPES = {
+  userflow: { name: "Userflow", kinds: ["step", "start", "end", "decision"], down: true },
+  activity: { name: "Activity", kinds: ["step", "start", "end", "decision"], down: true, scene: (d) => (d.nodes.some((n) => n.group) ? sceneLanes : null) },
+  bpmn: { name: "BPMN", kinds: ["task", "user", "service", "send", "receive", "start", "end", "event", "gateway", "parallel"], scene: () => sceneLanes },
+  state: { name: "State", kinds: ["step", "start", "end"], scene: () => sceneGraph },
+  erd: { name: "ERD", kinds: [], scene: () => sceneGraph },
+  sequence: { name: "Sequence", kinds: ["participant", "actor"], scene: () => sceneSequence },
+  usecase: { name: "Use case", kinds: ["usecase", "actor"], scene: () => sceneUsecase },
+  sitemap: { name: "Sitemap", kinds: [], tree: true, scene: () => sceneTree },
+  mindmap: { name: "Mindmap", kinds: [], tree: true, scene: () => sceneTree },
+  architecture: { name: "Architecture", kinds: ["service", "database", "user", "external"], scene: () => sceneTiers },
+  screenflow: { name: "Screen flow", kinds: [], scene: () => sceneGraph },
+};
+// Flows read from top to bottom unless asked otherwise: a chain of checks stays one column wide.
+const flowsDown = (spec) => (spec.direction ? spec.direction === "down" : !!DIAGRAM_TYPES[spec.type].down);
+// Drawn as a dot or a symbol in these types, so they may go without a label.
+const DOT_TYPES = { state: 1, bpmn: 1 }, DOT_KINDS = { start: 1, end: 1, event: 1, gateway: 1, parallel: 1 };
+
+// A small example of every type: what the style tab previews and can draw on the canvas, and what the tests lay out.
+const DIAGRAM_SAMPLES = {
+  userflow: { title: "Sign in", nodes: [{ id: "s", label: "Open the app", kind: "start" }, { id: "form", label: "Sign-in form", tone: "main" }, { id: "ok", label: "Details correct?", kind: "decision" },
+    { id: "err", label: "Show the error", tone: "error" }, { id: "e", label: "Home", kind: "end" }],
+    edges: [{ from: "s", to: "form" }, { from: "form", to: "ok" }, { from: "ok", to: "e", label: "Yes" }, { from: "ok", to: "err", label: "No" }, { from: "err", to: "form", label: "Retry" }] },
+  activity: { title: "Order handling", nodes: [
+    { id: "s", label: "Order placed", kind: "start", group: "Customer" }, { id: "pay", label: "Pay", group: "Customer" },
+    { id: "ok", label: "Payment ok?", kind: "decision", group: "Shop" }, { id: "pack", label: "Pack the order", group: "Shop", tone: "main" },
+    { id: "ship", label: "Ship", group: "Carrier" }, { id: "e", label: "Delivered", kind: "end", group: "Customer" }],
+    edges: [{ from: "s", to: "pay" }, { from: "pay", to: "ok" }, { from: "ok", to: "pack", label: "Yes" }, { from: "ok", to: "pay", label: "No" }, { from: "pack", to: "ship" }, { from: "ship", to: "e" }] },
+  bpmn: { title: "Leave request", nodes: [
+    { id: "s", kind: "start", label: "Request", group: "Employee" }, { id: "fill", kind: "user", label: "Fill in the form", group: "Employee" },
+    { id: "gw", kind: "gateway", label: "More than 3 days?", group: "Manager" }, { id: "appr", kind: "user", label: "Approve", group: "Manager" }, { id: "hr", kind: "user", label: "HR review", note: "checks the balance", group: "HR" },
+    { id: "join", kind: "gateway", group: "HR" }, { id: "mail", kind: "send", label: "Notify the employee", group: "HR" }, { id: "e", kind: "end", label: "Done", group: "Employee" }],
+    edges: [{ from: "s", to: "fill" }, { from: "fill", to: "gw" }, { from: "gw", to: "appr", label: "No" }, { from: "gw", to: "hr", label: "Yes" }, { from: "appr", to: "join" }, { from: "hr", to: "join" }, { from: "join", to: "mail" }, { from: "mail", to: "e" }] },
+  state: { title: "Order states", nodes: [{ id: "s", kind: "start" }, { id: "new", label: "New" }, { id: "paid", label: "Paid", tone: "main" }, { id: "sent", label: "Shipped" }, { id: "x", label: "Cancelled", tone: "error" }, { id: "e", kind: "end" }],
+    edges: [{ from: "s", to: "new" }, { from: "new", to: "paid", label: "pay" }, { from: "new", to: "x", label: "cancel" }, { from: "paid", to: "sent", label: "ship" }, { from: "paid", to: "x", label: "refund" }, { from: "sent", to: "e" }, { from: "x", to: "e" }] },
+  erd: { title: "Shop data", nodes: [
+    { id: "user", label: "users", fields: [{ name: "id", type: "uuid", key: "pk" }, { name: "email", type: "varchar" }, { name: "created_at", type: "timestamp" }] },
+    { id: "order", label: "orders", fields: [{ name: "id", type: "uuid", key: "pk" }, { name: "user_id", type: "uuid", key: "fk" }, { name: "total", type: "numeric" }] },
+    { id: "item", label: "order_items", fields: [{ name: "id", type: "uuid", key: "pk" }, { name: "order_id", type: "uuid", key: "fk" }, { name: "product_id", type: "uuid", key: "fk" }, { name: "qty", type: "int" }] },
+    { id: "product", label: "products", fields: [{ name: "id", type: "uuid", key: "pk" }, { name: "name", type: "varchar" }] }],
+    edges: [{ from: "user", to: "order", label: "1 : 0..N" }, { from: "order", to: "item", label: "1 : 1..N" }, { from: "product", to: "item", label: "1 : 0..N" }] },
+  sequence: { title: "Login", nodes: [{ id: "u", label: "User", kind: "actor" }, { id: "web", label: "Web app" }, { id: "api", label: "Auth API" }, { id: "db", label: "Database" }],
+    edges: [{ from: "u", to: "web", label: "Enter email and password" }, { from: "web", to: "api", label: "POST /login" }, { from: "api", to: "db", label: "Find user" }, { from: "db", to: "api", label: "User row", kind: "reply" },
+      { from: "api", to: "api", label: "Check password" }, { from: "api", to: "web", label: "Token", kind: "reply" }, { from: "web", to: "u", label: "Home page", kind: "reply" }] },
+  usecase: { title: "Library", nodes: [{ id: "m", label: "Member", kind: "actor" }, { id: "l", label: "Librarian", kind: "actor" }, { id: "pay", label: "Payment service", kind: "actor" },
+    { id: "search", label: "Search books" }, { id: "borrow", label: "Borrow a book" }, { id: "login", label: "Log in" }, { id: "fine", label: "Pay a fine" }, { id: "add", label: "Add a book" }],
+    edges: [{ from: "m", to: "search" }, { from: "m", to: "borrow" }, { from: "m", to: "fine" }, { from: "l", to: "add" }, { from: "borrow", to: "login", label: "include" }, { from: "fine", to: "pay" }, { from: "fine", to: "borrow", label: "extend" }] },
+  sitemap: { title: "Site", nodes: [{ id: "home", label: "Home" }, { id: "prod", label: "Products" }, { id: "about", label: "About" }, { id: "list", label: "List" }, { id: "detail", label: "Detail" }, { id: "cart", label: "Cart" }, { id: "team", label: "Team" }],
+    edges: [{ from: "home", to: "prod" }, { from: "home", to: "about" }, { from: "home", to: "cart" }, { from: "prod", to: "list" }, { from: "prod", to: "detail" }, { from: "about", to: "team" }] },
+  mindmap: { title: "Launch", nodes: [{ id: "r", label: "Product launch" }, { id: "a", label: "Marketing" }, { id: "b", label: "Engineering" }, { id: "c", label: "Support" }, { id: "d", label: "Legal" },
+    { id: "a1", label: "Landing page" }, { id: "a2", label: "Email campaign" }, { id: "b1", label: "Load test" }, { id: "b2", label: "Feature flags" }, { id: "c1", label: "Help articles" }],
+    edges: [{ from: "r", to: "a" }, { from: "r", to: "b" }, { from: "r", to: "c" }, { from: "r", to: "d" }, { from: "a", to: "a1" }, { from: "a", to: "a2" }, { from: "b", to: "b1" }, { from: "b", to: "b2" }, { from: "c", to: "c1" }] },
+  screenflow: { title: "Sign in", nodes: [{ id: "in", label: "Sign in" }, { id: "err", label: "Wrong password" }, { id: "home", label: "Home" }],
+    edges: [{ from: "in", to: "home", label: "Sign in" }, { from: "in", to: "err", label: "Wrong password" }, { from: "err", to: "in", label: "Try again" }] },
+  architecture: { title: "System", nodes: [
+    { id: "u", label: "Customer", kind: "user", group: "Clients" }, { id: "web", label: "Web app", note: "Next.js", group: "Clients" },
+    { id: "api", label: "API", note: "Go", group: "Services", tone: "main" }, { id: "worker", label: "Worker", group: "Services" }, { id: "mail", label: "Mail provider", kind: "external", group: "Services" },
+    { id: "db", label: "Postgres", kind: "database", group: "Data" }, { id: "cache", label: "Redis", kind: "database", group: "Data" }],
+    edges: [{ from: "u", to: "web" }, { from: "web", to: "api", label: "HTTPS" }, { from: "api", to: "db" }, { from: "api", to: "cache" }, { from: "api", to: "worker", label: "jobs" }, { from: "worker", to: "mail" }] },
+};
+// Text sizes without Figma, close enough for a preview and for tests.
+const guessText = (str, size, bold, max) => {
+  const lines = str.split("\n"), w = Math.max.apply(null, lines.map((l) => l.length)) * size * (bold ? 0.58 : 0.54);
+  return max && w > max ? { w: max, h: Math.ceil(w / max) * lines.length * size * 1.35 } : { w, h: lines.length * size * 1.35 };
+};
+
+// Types that hold the same kind of thing, so a drawing of one can be redrawn as another.
+const DIAGRAM_FAMILIES = [["userflow", "activity", "bpmn", "state"], ["sitemap", "mindmap"]];
+// The nodes of a diagram, as another type of the same family wants them.
+function convertDiagram(from, to, nodes) {
+  if (!DIAGRAM_TYPES[to]) throw new Error('type "' + to + '" is not known; use ' + Object.keys(DIAGRAM_TYPES).join(", "));
+  const family = DIAGRAM_FAMILIES.find((f) => f.includes(from));
+  if (!family || !family.includes(to)) {
+    throw new Error("a " + from + " diagram cannot be redrawn as " + to + ": they hold different things. " + (family ? "It can become " + family.filter((t) => t !== from).join(", ") : "Draw a new " + to + " diagram instead") + ".");
+  }
+  const plain = { task: "step", user: "step", service: "step", send: "step", receive: "step", gateway: "decision", parallel: "decision", event: "step" }, bpmn = { step: "task", decision: "gateway" };
+  return nodes.map((n) => {
+    let kind = plain[n.kind] || n.kind || "step";
+    if (to === "bpmn") kind = bpmn[kind] || kind;
+    const next = Object.assign({}, n, { kind: DIAGRAM_TYPES[to].kinds.includes(kind) ? kind : undefined });
+    if (to !== "bpmn") delete next.trigger; // what sets off an event is BPMN's alone
+    // A symbol that went without a label is a box now, and a box needs one.
+    if (!next.label && !(DOT_TYPES[to] && DOT_KINDS[next.kind])) next.label = n.kind === "start" ? "Start" : n.kind === "end" ? "End" : "?";
+    return next;
+  });
+}
+
+// What a type asks of its model beyond ids that exist.
+function checkDiagramType(type, nodes, edges) {
+  for (const n of nodes) if (n.trigger) {
+    const kind = n.kind || "task";
+    if (type !== "bpmn" || !["start", "event", "end"].includes(kind)) throw new Error('node "' + n.id + '" has a trigger; only a bpmn start, event or end has one');
+    if (!BPMN_TRIGGERS.includes(n.trigger)) throw new Error('node "' + n.id + '" has trigger "' + n.trigger + '"; use ' + BPMN_TRIGGERS.join(", "));
+    if (n.trigger === "timer" && kind === "end") throw new Error('end "' + n.id + '" has a timer: a process cannot end with a timer, only wait for one (an event) or start on one');
+    if (n.trigger === "error" && kind === "start") throw new Error('start "' + n.id + '" has an error trigger: a process cannot start on an error; catch it with an event after the task that fails');
+  }
+  if (DIAGRAM_TYPES[type].tree) {
+    const parents = new Map();
+    for (const e of edges) {
+      if (parents.has(e.to)) throw new Error('"' + e.to + '" has two parents (' + parents.get(e.to) + " and " + e.from + "); in a " + type + " every node hangs under one");
+      parents.set(e.to, e.from);
+    }
+    const roots = nodes.filter((n) => !parents.has(n.id));
+    if (roots.length !== 1) throw new Error("a " + type + " needs exactly one root (a node no edge points at); found " + roots.length + (roots.length ? ": " + roots.map((n) => n.id).join(", ") : ", so the edges form a loop"));
+    const seen = new Set([roots[0].id]);
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const e of edges) if (seen.has(e.from) && !seen.has(e.to)) { seen.add(e.to); grew = true; }
+    }
+    if (seen.size !== nodes.length) throw new Error("the edges form a loop: " + nodes.filter((n) => !seen.has(n.id)).map((n) => n.id).join(", ") + " cannot be reached from the root");
+  }
+}
+
+// The pieces every scene is built from, in the colours of style S.
+function sceneKit(S, m) {
+  const items = [], scale = S.scale || 1, px = (n) => Math.round(n * scale), K = S.kinds;
+  const k = {
+    items, px, K, gap: S.gap || 1,
+    main: Object.assign({}, K.step, S.tones.main),
+    look: (n) => Object.assign({}, K.step, S.tones[n.tone]),
+    size: (str, o) => m(str, (o && o.size) || px(14), !!(o && o.bold), o && o.max),
+    shape: (t, x, y, w, h, look, o) => items.push(Object.assign({ t, x, y, w, h, fill: look.fill, stroke: look.stroke, weight: look.weight || 1, radius: look.radius }, o)),
+    // Text with its top-left at x, y; cx and cy centre it on that point instead.
+    text: (str, x, y, o) => {
+      o = o || {};
+      const size = o.size || px(14), z = m(str, size, !!o.bold, o.max);
+      // rot: read upwards, centred on x, y; its box is z turned on its side
+      if (o.rot) return items.push({ t: "text", rot: 90, text: str, x: x - z.h / 2, y: y - z.w / 2, w: z.w, h: z.h, size, bold: !!o.bold, color: o.color || K.step.text, align: "CENTER", g: o.g }), z;
+      items.push({ t: "text", text: str, x: o.cx ? x - z.w / 2 : o.right ? x - z.w : x, y: o.cy ? y - z.h / 2 : y, w: z.w, h: z.h, size, bold: !!o.bold, color: o.color || K.step.text, align: o.cx ? "CENTER" : o.right ? "RIGHT" : "LEFT", g: o.g, e: o.e });
+      return z;
+    },
+    line: (pts, o) => items.push(Object.assign({ t: "line", pts, color: S.line, weight: S.lineWeight || 1.5, arrow: true, radius: 0 }, o)),
+    // An edge's label, on a patch of background so the line does not run through the words.
+    tagSize: (str) => { const z = m(str, px(12), false); return { w: z.w + 16, h: z.h + 4 }; },
+    tag: (str, cx, cy, o) => {
+      const z = k.tagSize(str);
+      items.push(Object.assign({ t: "rect", x: cx - z.w / 2, y: cy - z.h / 2, w: z.w, h: z.h, fill: S.bg, stroke: S.pillStroke || "#EAECF0", weight: 1, radius: 999, name: str }, o));
+      k.text(str, cx, cy, Object.assign({ cx: 1, cy: 1, size: px(12), color: S.title }, o));
+    },
+    boxSize: (str) => { const z = m(str, px(14), false, px(200)); return { w: Math.max(96, z.w + 40), h: Math.max(44, z.h + 24) }; },
+    // A box with its label in the middle: what most types are made of.
+    box: (n, x, y, w, h, look, o) => {
+      k.shape("rect", x, y, w, h, look, Object.assign({ g: "n:" + n.id, name: n.label }, o));
+      k.text(n.label, x + w / 2, y + h / 2, { cx: 1, cy: 1, max: w - 16, color: look.text, g: "n:" + n.id });
+    },
+    diamond: (n, x, y, w, h, inside) => {
+      k.shape("diamond", x, y, w, h, K.decision, { g: "n:" + n.id, name: n.label || "Gateway" });
+      if (inside) k.text(inside, x + w / 2, y + h / 2, { cx: 1, cy: 1, max: w * 0.7, color: K.decision.text, g: "n:" + n.id, bold: inside.length === 1, size: inside.length === 1 ? px(18) : px(14) });
+    },
+    // A stick figure with its name under it; x is its middle, y its top.
+    actorSize: (str) => { const z = m(str, px(13), false, px(140)); return { w: Math.max(40, z.w), h: 50 + z.h }; },
+    actor: (n, cx, y) => {
+      const g = "n:" + n.id, c = S.line, part = (pts) => k.line(pts, { arrow: false, color: c, g, radius: 0, name: "Figure" });
+      items.push({ t: "ellipse", x: cx - 8, y, w: 16, h: 16, fill: S.bg, stroke: c, weight: S.lineWeight || 1.5, g, name: n.label });
+      part([[cx, y + 16], [cx, y + 32]]);
+      part([[cx - 12, y + 22], [cx + 12, y + 22]]);
+      part([[cx, y + 32], [cx - 10, y + 46]]);
+      part([[cx, y + 32], [cx + 10, y + 46]]);
+      k.text(n.label, cx, y + 50, { cx: 1, size: px(13), max: px(140), color: S.title, g });
+    },
+    // Everything moved so the drawing starts at 0, 0, with its size.
+    done: (warnings) => {
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      const see = (x, y) => { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); };
+      for (const it of items) {
+        if (it.pts) it.pts.forEach((p) => see(p[0], p[1]));
+        else { see(it.x, it.y); see(it.x + (it.rot ? it.h : it.w), it.y + (it.rot ? it.w : it.h)); }
+      }
+      for (const it of items) {
+        if (it.pts) it.pts = it.pts.map((p) => [p[0] - x0, p[1] - y0]);
+        else { it.x -= x0; it.y -= y0; }
+      }
+      return { w: Math.ceil(x1 - x0), h: Math.ceil(y1 - y0), items, warnings: warnings || [] };
+    },
+  };
+  return k;
+}
+
+// Which column each node of a flow belongs in: one past its furthest
+// predecessor. Edges that close a loop are set aside (back) so the rest is a
+// plain left-to-right order.
+function flowRanks(nodes, edges) {
+  const at = new Map(nodes.map((n, i) => [n.id, i])), out = nodes.map(() => []), state = nodes.map(() => 0), back = new Set();
+  edges.forEach((e, i) => out[at.get(e.from)].push([at.get(e.to), i]));
+  const visit = (v) => {
+    state[v] = 1;
+    for (const [w, i] of out[v]) {
+      if (state[w] === 1) back.add(i);
+      else if (!state[w]) visit(w);
+    }
+    state[v] = 2;
+  };
+  nodes.forEach((_, v) => { if (!state[v]) visit(v); });
+  const rank = nodes.map(() => 0);
+  for (let pass = 0, moved = true; moved && pass <= nodes.length; pass++) {
+    moved = false;
+    edges.forEach((e, i) => {
+      const a = at.get(e.from), b = at.get(e.to);
+      if (!back.has(i) && rank[b] < rank[a] + 1) { rank[b] = rank[a] + 1; moved = true; }
+    });
+  }
+  return { rank, back };
+}
+
+// An ERD edge labelled "1 : N", "0..1 : 1..N"…: one end each, drawn as crow's feet; what follows stays written.
+const ERD_END = "(0\\.\\.1|[01]\\.\\.[NnMm*]|1|[NnMm*])";
+function erdEnds(label) {
+  const r = new RegExp("^\\s*" + ERD_END + "\\s*:\\s*" + ERD_END + "\\s*(.*)$").exec(label || "");
+  const end = (t) => (t === "1" ? "one" : t === "0..1" ? "zeroOne" : t[0] === "0" && t[1] === "." ? "zeroMany" : t[0] === "1" ? "oneMany" : "many");
+  return r && { from: end(r[1]), to: end(r[2]), rest: r[3].trim() };
+}
+const graphTag = (erd, e) => { const c = erd && erdEnds(e.label); return c ? c.rest : e.label || ""; };
+
+
+// One edge of a state machine or ERD: its line, its crow's feet, its label at mid. o.e ties every layer to the edge.
+function graphEdge(k, S, erd, e, i, pts, back, mid) {
+  const o = { e: i }, color = back ? S.back : S.line, px = k.px;
+  // An ERD relation that is not part of the child's key (non-identifying) is dashed, as ERwin and Workbench draw it.
+  k.line(pts, Object.assign({ arrow: erd ? false : "open", color, dash: erd ? e.kind === "non-identifying" : back, back, name: e.from + " → " + e.to }, o));
+  const ends = erd && erdEnds(e.label);
+  if (ends && k.notation === "uml") {
+    // UML: the multiplicity written beside each end, off the line.
+    const mult = { one: "1", zeroOne: "0..1", oneMany: "1..*", zeroMany: "0..*", many: "*" };
+    [["from", pts[0], pts[1]], ["to", pts[pts.length - 1], pts[pts.length - 2]]].forEach(([side, p, q]) => {
+      const len = Math.hypot(p[0] - q[0], p[1] - q[1]) || 1, u = [(p[0] - q[0]) / len, (p[1] - q[1]) / len], v = [-u[1], u[0]];
+      const z = k.size(mult[ends[side]], { size: px(12) }), c = [p[0] - u[0] * (z.w / 2 + 8) + v[0] * 10, p[1] - u[1] * (z.h / 2 + 6) + v[1] * 10];
+      k.text(mult[ends[side]], c[0], c[1], Object.assign({ cx: 1, cy: 1, size: px(12), color: S.title, name: "Multiplicity" }, o));
+    });
+  } else if (ends) {
+    [["from", pts[0], pts[1]], ["to", pts[pts.length - 1], pts[pts.length - 2]]].forEach(([side, p, q]) => {
+      const len = Math.hypot(p[0] - q[0], p[1] - q[1]) || 1, u = [(p[0] - q[0]) / len, (p[1] - q[1]) / len], v = [-u[1], u[0]], s = px(7);
+      const at = (t, w) => [p[0] - u[0] * px(t) + v[0] * w, p[1] - u[1] * px(t) + v[1] * w];
+      const mark = (pts2) => k.line(pts2, Object.assign({ arrow: false, color, radius: 0, name: "Cardinality" }, o));
+      const bar = (t) => mark([at(t, s), at(t, -s)]);
+      const ring = (t) => { const c = at(t, 0), r = px(4); k.items.push(Object.assign({ t: "ellipse", x: c[0] - r, y: c[1] - r, w: 2 * r, h: 2 * r, fill: S.bg, stroke: color, weight: S.lineWeight || 1.5, name: "Cardinality" }, o)); };
+      const foot = () => { mark([at(12, 0), at(0, s)]); mark([at(12, 0), at(0, -s)]); };
+      const kind = ends[side];
+      if (kind === "one") { bar(8); bar(13); }
+      if (kind === "zeroOne") { bar(8); ring(19); }
+      if (kind === "many" || kind === "oneMany" || kind === "zeroMany") foot();
+      if (kind === "oneMany") bar(17);
+      if (kind === "zeroMany") ring(21);
+    });
+  }
+  const tag = graphTag(erd, e);
+  if (tag) k.tag(tag, mid[0], mid[1], o);
+}
+
+// The columns an ERD relation joins, as row numbers: the key of the "from" table, and the column of the
+// "to" table that points back at it (users -> orders.user_id). -1 where none is found: that end stays mid-table.
+function erdJoin(from, to) {
+  const base = String(from.label || from.id).toLowerCase().replace(/ies$/, "y").replace(/s$/, ""), t = to.fields || [];
+  let b = t.findIndex((x) => x.key === "fk" && String(x.name).toLowerCase() === base + "_id");
+  if (b < 0) b = t.findIndex((x) => x.key === "fk" && String(x.name).toLowerCase().includes(base));
+  return { a: (from.fields || []).findIndex((x) => x.key === "pk"), b };
+}
+// Where row r of an ERD table sits, from the table's top; a table drawn without fields is joined at its middle.
+const erdRowY = (px, r, h) => (r < 0 ? h / 2 : px(26) * (r + 1) + 4 + px(26) / 2);
+
+// An ERD relation from one column to the other when the tables stand side by side; else the plain route between the boxes.
+// mid: the x of the vertical run, when the layout reserved one; else halfway across the gap.
+function routeRows(a, b, ya, yb, mid) {
+  const right = b[0] >= a[0] + a[2], left = a[0] >= b[0] + b[2];
+  if (!right && !left) return routeBetween(a, b);
+  const p1 = right ? a[0] + a[2] : a[0], p2 = right ? b[0] : b[0] + b[2], y1 = Math.round(a[1] + ya), y2 = Math.round(b[1] + yb);
+  const m = Math.round(mid !== undefined ? mid : (p1 + p2) / 2);
+  return y1 === y2 ? [[p1, y1], [p2, y2]] : [[p1, y1], [m, y1], [m, y2], [p2, y2]];
+}
+
+// A path of right angles from box a to box b ([x, y, w, h]), through the sides that face each other.
+function routeBetween(a, b) {
+  const across = (a0, a1, b0, b1) => b0 >= a1 || a0 >= b1 ? null : (Math.max(a0, b0) + Math.min(a1, b1)) / 2;
+  const gapX = Math.max(b[0] - a[0] - a[2], a[0] - b[0] - b[2]), gapY = Math.max(b[1] - a[1] - a[3], a[1] - b[1] - b[3]);
+  const flat = gapX >= gapY, i = flat ? 0 : 1, j = 1 - i; // i: the axis the line crosses the gap along
+  const fwd = b[i] > a[i], p1 = fwd ? a[i] + a[2 + i] : a[i], p2 = fwd ? b[i] : b[i] + b[2 + i];
+  const shared = across(a[j], a[j] + a[2 + j], b[j], b[j] + b[2 + j]);
+  const q1 = shared !== null && Math.min(a[j] + a[2 + j], b[j] + b[2 + j]) - Math.max(a[j], b[j]) > 16 ? shared : a[j] + a[2 + j] / 2;
+  const q2 = q1 === shared ? shared : b[j] + b[2 + j] / 2, m = Math.round((p1 + p2) / 2);
+  const pt = (pi, qj) => (flat ? [Math.round(pi), Math.round(qj)] : [Math.round(qj), Math.round(pi)]);
+  return q1 === q2 ? [pt(p1, q1), pt(p2, q2)] : [pt(p1, q1), pt(m, q1), pt(m, q2), pt(p2, q2)];
+}
+
+// State machines and ERDs: boxes placed by the same layout as a userflow.
+function sceneGraph(d, S, m) {
+  const k = sceneKit(S, m), px = k.px, erd = d.type === "erd", screens = d.type === "screenflow", rowH = px(26);
+  k.notation = d.notation;
+  const dot = (n) => n.kind === "start" || n.kind === "end";
+  // A screen: its picture (or a blank phone where there is none, as in the style tab), its name under it.
+  const shot = (n) => n.thumb || { w: px(120), h: px(210) }, nameH = (n) => k.size(n.label, { size: px(13), bold: 1, max: shot(n).w }).h;
+  const size = d.nodes.map((n) => {
+    if (dot(n)) return { w: 24, h: 24 };
+    if (screens) return { w: shot(n).w, h: shot(n).h + 2 * (8 + nameH(n)) }; // as much room above as the name takes below: lines meet the picture's middle
+    if (!erd) return k.boxSize(n.label);
+    const f = n.fields || [];
+    const nameW = Math.max(0, ...f.map((x) => k.size(x.name).w)) + (f.some((x) => x.key) ? px(30) : 0), typeW = Math.max(0, ...f.map((x) => (x.type ? k.size(x.type, { size: px(12) }).w : 0)));
+    return { w: Math.max(px(150), k.size(n.label, { bold: 1 }).w + 32, nameW + typeW + 44), h: rowH * (f.length + 1) + (f.length ? 8 : 0) };
+  });
+  const tags = d.edges.map((e) => (graphTag(erd, e) ? k.tagSize(graphTag(erd, e)) : { w: 0, h: 0 }));
+  const lay = layoutFlow(d.nodes.map((n, i) => ({ id: n.id, w: size[i].w, h: size[i].h })), d.edges.map((e, i) => ({ from: e.from, to: e.to, labelW: tags[i].w, labelH: tags[i].h })), S.gap, flowsDown(d), erd);
+  const at = new Map(d.nodes.map((n, i) => [n.id, i])), rect = (i) => [lay.boxes[i].x, lay.boxes[i].y, lay.boxes[i].w, lay.boxes[i].h], rings = [];
+  d.edges.forEach((e, i) => {
+    const L = lay.edges[i];
+    if (erd && L.kind === "direct" && !flowsDown(d)) {
+      // A relation joins two columns: the line leaves the key's row and meets the row that points back at it.
+      const u = at.get(e.from), v = at.get(e.to), j = erdJoin(d.nodes[u], d.nodes[v]);
+      const pts = routeRows(rect(u), rect(v), erdRowY(px, j.a, lay.boxes[u].h), erdRowY(px, j.b, lay.boxes[v].h), L.points.length > 2 ? L.points[1][0] : undefined);
+      const seg = Math.floor((pts.length - 1) / 2);
+      return graphEdge(k, S, erd, e, i, pts, false, [(pts[seg][0] + pts[seg + 1][0]) / 2, (pts[seg][1] + pts[seg + 1][1]) / 2 - tags[i].h]);
+    }
+    let pts = L.points;
+    const from = d.nodes[at.get(e.from)], to = d.nodes[at.get(e.to)], spot = screens && from.thumb && from.thumb.hot && to.screen && from.thumb.hot[to.screen];
+    if (spot && Math.abs(pts[0][0] - (lay.boxes[at.get(e.from)].x + lay.boxes[at.get(e.from)].w)) < 1) {
+      // From the button that leads there: ringed on the picture, the line leaving it to the right and joining the route.
+      const b = lay.boxes[at.get(e.from)], top = b.y + 8 + nameH(from), sx = b.x + spot.x + spot.w, sy = top + spot.y + spot.h / 2, xg = b.x + b.w + px(10);
+      rings.push({ t: "rect", x: b.x + spot.x - 2, y: top + spot.y - 2, w: spot.w + 4, h: spot.h + 4, stroke: S.line, weight: 1.5, radius: 4, e: i, name: "Hotspot" });
+      pts = [[sx, sy], [xg, sy]].concat(Math.abs(pts[0][1] - sy) < 1 ? pts.slice(1) : [[xg, pts[0][1]]].concat(pts.slice(1)));
+    }
+    if (screens) {
+      // A line meets a screen on its picture, never beside its name: an end that the layout put lower or higher on the
+      // side moves onto the picture, with the level run into it.
+      const fit = (q, near, n, b) => {
+        if (!q || Math.abs(q[0] - b.x) > 1 && Math.abs(q[0] - b.x - b.w) > 1) return;
+        const top = b.y + 8 + nameH(n) + 10, bot = b.y + 8 + nameH(n) + shot(n).h - 10, y2 = Math.min(Math.max(q[1], top), bot);
+        if (y2 !== q[1] && near && Math.abs(near[1] - q[1]) < 1) near[1] = y2;
+        q[1] = y2;
+      };
+      pts = pts.map((q) => q.slice());
+      fit(pts[pts.length - 1], pts[pts.length - 2], to, lay.boxes[at.get(e.to)]);
+      if (!spot) fit(pts[0], pts[1], from, lay.boxes[at.get(e.from)]);
+      // Its label sits on the line's longest level run, wherever the ends moved to.
+      let best = -1, mid = null;
+      for (let j = 1; j < pts.length; j++) if (Math.abs(pts[j][1] - pts[j - 1][1]) < 1 && Math.abs(pts[j][0] - pts[j - 1][0]) > best) { best = Math.abs(pts[j][0] - pts[j - 1][0]); mid = [(pts[j][0] + pts[j - 1][0]) / 2, pts[j][1]]; }
+      if (mid) return graphEdge(k, S, erd, e, i, pts, L.kind === "bottom", mid);
+    }
+    graphEdge(k, S, erd, e, i, pts, L.kind === "bottom", [L.label.x + tags[i].w / 2, L.label.y + tags[i].h / 2]);
+  });
+  d.nodes.forEach((n, i) => {
+    let b = lay.boxes[i];
+    const g = "n:" + n.id, dark = dotColor(S);
+    if (dot(n)) {
+      if (n.kind === "start") k.items.push({ t: "ellipse", x: b.x + 2, y: b.y + 2, w: 20, h: 20, fill: dark, g, name: n.label || "Start" });
+      else {
+        k.items.push({ t: "ellipse", x: b.x, y: b.y, w: 24, h: 24, fill: S.bg, stroke: dark, weight: 2, g, name: n.label || "End" });
+        k.items.push({ t: "ellipse", x: b.x + 6, y: b.y + 6, w: 12, h: 12, fill: dark, g });
+      }
+      if (n.label) k.text(n.label, b.x + 12, b.y + 28, { cx: 1, size: px(12), color: S.label, g });
+    } else if (screens) {
+      const t = shot(n), look = n.tone ? k.look(n) : null;
+      b = Object.assign({}, b, { y: b.y + 8 + nameH(n) });
+      if (t.hash) k.items.push({ t: "rect", x: b.x, y: b.y, w: t.w, h: t.h, image: t.hash, crop: t.crop, stroke: look ? look.stroke : S.pillStroke || S.back, weight: look ? 2 : 1, radius: 6, g, name: n.label });
+      else {
+        k.items.push({ t: "rect", x: b.x, y: b.y, w: t.w, h: t.h, fill: k.K.decision.fill || S.bg, stroke: look ? look.stroke : S.back, weight: look ? 2 : 1, radius: 10, g, name: n.label });
+        [[0.12, 0.5], [0.22, 0.76], [0.3, 0.6]].forEach(([fy, fw]) => k.items.push({ t: "rect", x: b.x + 12, y: b.y + t.h * fy, w: (t.w - 24) * fw, h: 6, fill: S.pillStroke || S.back, radius: 3, g, name: "Placeholder" }));
+      }
+      k.text(n.label, b.x + t.w / 2, b.y + t.h + 8, { cx: 1, size: px(13), bold: 1, max: t.w, color: look ? look.stroke : S.title, g });
+    } else if (!erd) k.box(n, b.x, b.y, b.w, b.h, k.look(n));
+    else {
+      const head = k.K.start, key = k.main.stroke;
+      k.shape("rect", b.x, b.y, b.w, b.h, k.K.step, { g, name: n.label });
+      k.items.push({ t: "rect", x: b.x, y: b.y, w: b.w, h: rowH, fill: head.fill, radii: [8, 8, 0, 0], g, name: "Header" });
+      k.text(n.label, b.x + 16, b.y + rowH / 2, { cy: 1, bold: 1, color: head.text, g });
+      (n.fields || []).forEach((f, r) => {
+        const y = b.y + rowH * (r + 1) + 4 + rowH / 2;
+        if (f.key) k.text(String(f.key).toUpperCase(), b.x + 12, y, { cy: 1, size: px(10), bold: 1, color: key, g });
+        k.text(f.name, b.x + 12 + (n.fields.some((x) => x.key) ? px(30) : 0), y, { cy: 1, g }); // names line up, key or not
+        if (f.type) k.text(f.type, b.x + b.w - 12, y, { cy: 1, right: 1, size: px(12), color: S.label, g });
+      });
+    }
+  });
+  k.items.push(...rings); // over the pictures they ring
+  return k.done();
+}
+
+// Activity with lanes, and BPMN: columns by order in the flow, rows by lane.
+function sceneLanes(d, S, m) {
+  const k = sceneKit(S, m), px = k.px, K = k.K, bpmn = d.type === "bpmn", nodes = d.nodes, edges = d.edges;
+  const kindOf = (n) => n.kind || (bpmn ? "task" : "step");
+  const size = nodes.map((n) => {
+    const kind = kindOf(n);
+    if (bpmn && (kind === "start" || kind === "end" || kind === "event")) return { w: 36, h: 36 };
+    if (!bpmn && (kind === "start" || kind === "end")) return { w: 26, h: 26 }; // UML: a dot and a bullseye, named underneath
+    if (kind === "gateway" || kind === "parallel") return { w: 44, h: 44 };
+    if (bpmn && !["start", "end", "event", "gateway", "parallel"].includes(kind)) {
+      // Room for the type's mark at the top left, on both sides so the label stays centred.
+      const b = k.boxSize(n.label), z = n.note ? k.size(n.note, { size: px(12), max: px(200) }) : { w: 0, h: 0 }, mark = kind === "task" ? 0 : 36;
+      return { w: Math.max(b.w + mark, z.w + 40), h: b.h + (n.note ? z.h + 2 : 0), noteH: z.h };
+    }
+    if (kind !== "decision") return k.boxSize(n.label);
+    // The text has to fit inside the diamond, which is half the area of its box.
+    const z = k.size(n.label, { max: px(160) }), h = Math.max(2 * z.h + 24, 56);
+    return { w: Math.max(96, Math.ceil(z.w / (1 - z.h / h)) + 16), h };
+  });
+  // BPMN: lanes sit inside a pool, the participant whose process it is. Named lanes with no pool get one, named after the
+  // diagram, since BPMN draws lanes only inside a pool; nodes given different pools are separate participants.
+  const poolOf = (n) => (bpmn ? n.pool || "" : ""), laneOf = (n) => poolOf(n) + "\u0001" + (n.group || "");
+  const pooled = bpmn && nodes.some((n) => n.pool || n.group), pools = [], lanes = [];
+  nodes.forEach((n) => { if (!pools.includes(poolOf(n))) pools.push(poolOf(n)); });
+  pools.forEach((pl) => nodes.forEach((n) => { if (poolOf(n) === pl && !lanes.includes(laneOf(n))) lanes.push(laneOf(n)); }));
+  const laneName = (l) => l.slice(l.indexOf("\u0001") + 1), poolName = (pl) => pl || d.title || "Process";
+  const { rank, back } = flowRanks(nodes, edges), at = new Map(nodes.map((n, i) => [n.id, i]));
+  const R = px(44), P = px(30), G = Math.max(px(64), ...edges.map((e) => (e.label ? k.tagSize(e.label).w + 40 : 0))) * k.gap;
+  const cols = Math.max(...rank) + 1, colW = Array(cols).fill(0), colX = [];
+  nodes.forEach((n, i) => (colW[rank[i]] = Math.max(colW[rank[i]], size[i].w)));
+  const named = lanes.some(laneName), headW = named ? Math.max(...lanes.map((l) => k.size(laneName(l) || " ", { bold: 1, size: px(13), max: px(120) }).w)) + 24 : 0;
+  const PW = pooled ? px(32) : 0, X0 = PW, PG = px(40); // the pool's name band, and the space between two pools
+  let x = X0 + headW + G / 2;
+  for (let r = 0; r < cols; r++) { colX[r] = x; x += colW[r] + G; }
+  const width = x - G / 2, pos = [];
+  let y = 0, poolTop = 0;
+  const poolBox = {}, laneBox = {}, laneHues = S.laneColors ? branchHues(S) : [];
+  lanes.forEach((lane, li) => {
+    const pool = lane.slice(0, lane.indexOf("\u0001")), first = !li || !lanes[li - 1].startsWith(pool + "\u0001"), last = li === lanes.length - 1 || !lanes[li + 1].startsWith(pool + "\u0001");
+    if (first && li) y += PG;
+    if (first) poolTop = y;
+    const cells = Array.from({ length: cols }, () => []);
+    nodes.forEach((n, i) => { if (laneOf(n) === lane) cells[rank[i]].push(i); });
+    const tall = (c) => c.reduce((s, i) => s + size[i].h, 0) + R * Math.max(0, c.length - 1);
+    const H = Math.max(px(56), ...cells.map(tall)) + 2 * P;
+    if (named && lanes.some((l) => l.startsWith(pool + "\u0001") && laneName(l))) {
+      // By lane: each lane a pale wash of its own hue and its name band a stronger one, so whose step it is shows at a glance.
+      const hue = laneHues.length ? laneHues[li % laneHues.length] : null;
+      k.items.push({ t: "rect", x: X0, y, w: width - X0, h: H, fill: hue ? mixHex(hue, S.bg, 0.06) : S.bg, stroke: S.pillStroke || "#EAECF0", weight: 1, name: laneName(lane) || "Lane" });
+      k.items.push({ t: "rect", x: X0, y, w: headW, h: H, fill: hue ? mixHex(hue, S.bg, 0.18) : k.main.fill, stroke: S.pillStroke || "#EAECF0", weight: 1, name: "Lane name" });
+      if (laneName(lane)) k.text(laneName(lane), X0 + headW / 2, y + H / 2, { cx: 1, cy: 1, bold: 1, size: px(13), max: px(120), color: hue ? S.title : k.main.text });
+    }
+    if (pooled && last) {
+      // The pool: an outline round its lanes, its name read upwards in a band on the left (BPMN 2.0, Figure 7.9).
+      const h = y + H - poolTop, nm = poolName(pool);
+      poolBox[pool] = { top: poolTop, bottom: poolTop + h };
+      k.items.push({ t: "rect", x: 0, y: poolTop, w: width, h, fill: named ? undefined : S.bg, stroke: S.line, weight: 1.5, name: "Pool " + nm });
+      k.items.push({ t: "rect", x: 0, y: poolTop, w: PW, h, fill: K.decision.fill || S.bg, stroke: S.line, weight: 1.5, name: "Pool name" });
+      k.text(nm, PW / 2, poolTop + h / 2, { rot: 1, bold: 1, size: px(13), max: Math.max(h - 16, px(40)), color: S.title });
+    }
+    laneBox[lane] = { top: y, bottom: y + H };
+    cells.forEach((c, r) => {
+      let cy = y + (H - tall(c)) / 2;
+      c.forEach((i) => { pos[i] = { x: colX[r] + (colW[r] - size[i].w) / 2, y: cy, w: size[i].w, h: size[i].h }; cy += size[i].h + R; });
+    });
+    y += H;
+  });
+  // A message flow, between two pools: dashed, from a small open circle to an open triangle (BPMN 2.0, Table 7.3).
+  const messageFlow = (pts, name) => {
+    const n = pts.length - 1, q = pts[n], p = pts[n - 1], dx = Math.sign(q[0] - p[0]), dy = Math.sign(q[1] - p[1]), L = 10, W = 5;
+    const base = [q[0] - dx * L, q[1] - dy * L];
+    k.line(pts.slice(0, n).concat([base]), { arrow: false, dash: true, name });
+    k.line([[base[0] - dy * W, base[1] - dx * W], q, [base[0] + dy * W, base[1] + dx * W], [base[0] - dy * W, base[1] - dx * W]], { arrow: false, name: "Message head" });
+    k.items.push({ t: "ellipse", x: pts[0][0] - 4, y: pts[0][1] - 4, w: 8, h: 8, fill: S.bg, stroke: S.line, weight: 1.5, name: "Message start" });
+  };
+  const tags = [];
+  let loops = 0, msgs = 0, skips = 0;
+  edges.forEach((e, i) => {
+    const ia = at.get(e.from), ib = at.get(e.to), a = pos[ia], b = pos[ib];
+    const ax = a.x + a.w / 2, ay = a.y + a.h / 2, bx = b.x + b.w / 2, by = b.y + b.h / 2;
+    let pts, tag, isBack = false;
+    const pa = poolOf(nodes[ia]), pb = poolOf(nodes[ib]);
+    // A message leaves its box by the side facing the other pool and crosses in the space between the two.
+    const down = poolBox[pb] && poolBox[pa] && poolBox[pb].top > poolBox[pa].top, gapY = pa !== pb && (down ? poolBox[pa].bottom + PG / 2 : poolBox[pa].top - PG / 2) + 6 * (msgs % 3 - 1);
+    const msg = pa !== pb && [[ax, down ? a.y + a.h : a.y], [ax, gapY], [bx, gapY], [bx, down ? b.y : b.y + b.h]];
+    if (msg && !pos.some((r, j) => j !== ia && j !== ib && msg.slice(1).some((c, s2) => crosses(msg[s2], c, r)))) {
+      msgs++;
+      pts = ax === bx ? [msg[0], msg[3]] : msg;
+      tag = [ax === bx ? ax : (ax + bx) / 2, gapY];
+    } else if (ia === ib) {
+      pts = [[a.x + a.w, ay - 8], [a.x + a.w + 20, ay - 8], [a.x + a.w + 20, a.y + a.h + 14], [ax, a.y + a.h + 14], [ax, a.y + a.h]];
+      tag = [a.x + a.w + 20, a.y + a.h + 14];
+    } else if (back.has(i) || rank[ib] < rank[ia]) {
+      // A way back runs under the boxes, each on its own level so two of them stay apart.
+      const yb = Math.max(a.y + a.h, b.y + b.h) + 14 + 6 * (loops++ % 3);
+      pts = [[ax, a.y + a.h], [ax, yb], [bx, yb], [bx, b.y + b.h]];
+      tag = [(ax + bx) / 2, yb];
+      isBack = true;
+    } else if (rank[ib] === rank[ia]) {
+      const down = b.y > a.y;
+      pts = [[ax, down ? a.y + a.h : a.y], [bx, down ? b.y : b.y + b.h]];
+      tag = [ax, (pts[0][1] + pts[1][1]) / 2];
+    } else {
+      const mx = colX[rank[ib]] - G / 2, diamond = (n) => ["gateway", "parallel", "decision"].includes(kindOf(n));
+      // Into another lane, a diamond is left by its top or bottom tip, and entered by one: one bend, not two.
+      const outTip = diamond(nodes[ia]) && ay !== by ? [[ax, by < ay ? a.y : a.y + a.h], [ax, by], [b.x, by]] : null;
+      const inTip = diamond(nodes[ib]) && ay !== by ? [[a.x + a.w, ay], [bx, ay], [bx, by < ay ? b.y + b.h : b.y]] : null;
+      const clear = (q) => q && !pos.some((r, j) => j !== ia && j !== ib && q.slice(1).some((c, s2) => crosses(q[s2], c, r)));
+      if (clear(outTip)) { pts = outTip; tag = [ax, (outTip[0][1] + by) / 2]; }
+      else if (clear(inTip)) { pts = inTip; tag = [(a.x + a.w + bx) / 2, ay]; }
+      else {
+        pts = ay === by ? [[a.x + a.w, ay], [b.x, by]] : [[a.x + a.w, ay], [mx, ay], [mx, by], [b.x, by]];
+        tag = ay === by ? [(a.x + a.w + b.x) / 2, ay] : [(mx + b.x) / 2, by];
+        if (!clear(pts)) {
+          // A box stands in the way: step into the gap after the first box, run along the edge of the target's lane,
+          // where the lane's padding keeps boxes away, and drop into the gap before the target.
+          const m1 = colX[rank[ia] + 1] - G / 2, lb = laneBox[laneOf(nodes[ib])], up = by < ay;
+          const cy = (up ? lb.bottom - P / 2 : lb.top + P / 2) + (up ? -1 : 1) * 6 * (skips++ % 3);
+          pts = [[a.x + a.w, ay], [m1, ay], [m1, cy], [mx, cy], [mx, by], [b.x, by]];
+          tag = [(m1 + mx) / 2, cy];
+        }
+      }
+    }
+    if (poolOf(nodes[ia]) !== poolOf(nodes[ib])) messageFlow(pts, e.from + " → " + e.to);
+    else k.line(pts, { arrow: bpmn ? true : "open", color: isBack ? S.back : S.line, dash: isBack, name: e.from + " → " + e.to }); // UML control flow: open head; BPMN sequence flow: filled
+    if (e.label) tags.push([e.label, tag]);
+  });
+  tags.forEach(([label, p]) => k.tag(label, p[0], p[1]));
+  nodes.forEach((n, i) => {
+    const p = pos[i], kind = kindOf(n), g = "n:" + n.id, under = () => { if (n.label) k.text(n.label, p.x + p.w / 2, p.y + p.h + 4, { cx: 1, size: px(12), max: px(120), color: S.label, g }); };
+    // BPMN 2.0 prescribes no colour, only lines: a start a thin circle, an intermediate event a double one, an end a thick
+    // one, a gateway a diamond with its marker. Colour is left to a tone the caller gives (the happy path, an error).
+    const ink = S.line;
+    if (bpmn && (kind === "start" || kind === "end" || kind === "event")) {
+      k.items.push({ t: "ellipse", x: p.x, y: p.y, w: p.w, h: p.h, fill: S.bg, stroke: ink, weight: kind === "end" ? 3.5 : 1.5, g, name: n.label || kind });
+      if (kind === "event") k.items.push({ t: "ellipse", x: p.x + 4, y: p.y + 4, w: p.w - 8, h: p.h - 8, fill: S.bg, stroke: ink, weight: 1.5, g });
+      if (n.trigger) eventMark(k, n.trigger, p.x + p.w / 2, p.y + p.h / 2, ink, S.bg, kind === "end", g);
+      under();
+    } else if (!bpmn && (kind === "start" || kind === "end")) {
+      // UML: the initial node a filled dot, the final node a bullseye.
+      const dark = dotColor(S);
+      if (kind === "start") k.items.push({ t: "ellipse", x: p.x + 2, y: p.y + 2, w: p.w - 4, h: p.h - 4, fill: dark, g, name: n.label || "Start" });
+      else {
+        k.items.push({ t: "ellipse", x: p.x, y: p.y, w: p.w, h: p.h, fill: S.bg, stroke: dark, weight: 2, g, name: n.label || "End" });
+        k.items.push({ t: "ellipse", x: p.x + 6, y: p.y + 6, w: p.w - 12, h: p.h - 12, fill: dark, g });
+      }
+      under();
+    } else if (kind === "gateway" || kind === "parallel") {
+      if (bpmn) {
+        k.shape("diamond", p.x, p.y, p.w, p.h, { fill: S.bg, stroke: ink, weight: 1.5 }, { g, name: n.label || "Gateway" });
+        k.text(kind === "parallel" ? "+" : "×", p.x + p.w / 2, p.y + p.h / 2, { cx: 1, cy: 1, bold: 1, size: px(20), color: ink, g });
+        // Its question above and to the left, where no line runs: lines use the tips.
+        if (n.label) {
+          const z = k.size(n.label, { size: px(12), max: px(140) });
+          k.text(n.label, p.x + p.w * 0.3, p.y + p.h * 0.3 - z.h, { right: 1, size: px(12), max: px(140), color: S.label, g });
+        }
+      } else { k.diamond(n, p.x, p.y, p.w, p.h, kind === "parallel" ? "+" : "×"); under(); }
+    } else if (bpmn) {
+      // A task: the main colour, its type as a small mark at the top left, and its note as a second line.
+      const look = Object.assign({}, K.step, { stroke: ink, weight: 1.5 }, S.tones[n.tone]), c = look.stroke, ix = p.x + 8, iy = p.y + 7;
+      k.shape("rect", p.x, p.y, p.w, p.h, look, { g, name: n.label });
+      bpmnMark(k, kind, ix, iy, c, look.fill, g);
+      const noteH = n.note ? size[i].noteH + 2 : 0;
+      k.text(n.label, p.x + p.w / 2, p.y + (p.h - noteH) / 2, { cx: 1, cy: 1, max: p.w - 16, color: look.text || K.step.text, g });
+      if (n.note) k.text(n.note, p.x + p.w / 2, p.y + p.h - noteH - 8, { cx: 1, size: px(12), max: p.w - 16, color: S.label, g });
+    } else if (kind === "decision") k.diamond(n, p.x, p.y, p.w, p.h, n.label);
+    else k.box(n, p.x, p.y, p.w, p.h, kind === "start" ? K.start : kind === "end" ? K.end : k.look(n));
+  });
+  return k.done();
+}
+
+// Whether the level or upright segment p-q runs through box r ({x, y, w, h}), with a few pixels to spare.
+function crosses(p, q, r) {
+  const x0 = Math.min(p[0], q[0]), x1 = Math.max(p[0], q[0]), y0 = Math.min(p[1], q[1]), y1 = Math.max(p[1], q[1]);
+  return x0 < r.x + r.w + 4 && x1 > r.x - 4 && y0 < r.y + r.h + 4 && y1 > r.y - 4;
+}
+
+// What sets off a BPMN event, inside its circle (BPMN 2.0, Table 10.93): an envelope (message), a clock (timer), a
+// lightning bolt (error), a triangle (signal). An end event throws, so its mark is filled; a start or catching one is open.
+const BPMN_TRIGGERS = ["message", "timer", "error", "signal"];
+function eventMark(k, trigger, cx, cy, c, bg, filled, g) {
+  const ln = (pts) => k.line(pts, { arrow: false, color: c, weight: filled ? 2 : 1.2, g, name: "Trigger" });
+  if (trigger === "message") {
+    k.items.push({ t: "rect", x: cx - 8, y: cy - 5.5, w: 16, h: 11, fill: filled ? c : bg, stroke: c, weight: 1.2, g, name: "Trigger" });
+    k.line([[cx - 8, cy - 5.5], [cx, cy + 0.5], [cx + 8, cy - 5.5]], { arrow: false, color: filled ? bg : c, weight: 1.2, g, name: "Trigger" });
+  } else if (trigger === "timer") {
+    k.items.push({ t: "ellipse", x: cx - 8, y: cy - 8, w: 16, h: 16, fill: bg, stroke: c, weight: 1.2, g, name: "Trigger" });
+    ln([[cx, cy - 5], [cx, cy], [cx + 4, cy + 2]]);
+  } else if (trigger === "error") ln([[cx - 7, cy + 7], [cx - 3, cy - 6], [cx + 1, cy + 2], [cx + 7, cy - 7], [cx + 3, cy + 6], [cx - 1, cy - 2], [cx - 7, cy + 7]]);
+  else if (trigger === "signal") ln([[cx, cy - 7], [cx + 7, cy + 5], [cx - 7, cy + 5], [cx, cy - 7]]);
+}
+
+// The mark of a BPMN task's type, 14px square at x, y: a person, a cog, a filled (send) or an open (receive) envelope.
+function bpmnMark(k, kind, x, y, c, bg, g) {
+  const ln = (pts) => k.line(pts, { arrow: false, color: c, weight: 1.2, g, name: "Type" });
+  if (kind === "user") {
+    k.items.push({ t: "ellipse", x: x + 4, y, w: 6, h: 6, fill: bg, stroke: c, weight: 1.2, g, name: "Type" });
+    ln([[x + 1, y + 14], [x + 2, y + 9], [x + 12, y + 9], [x + 13, y + 14], [x + 1, y + 14]]);
+  } else if (kind === "service") {
+    k.items.push({ t: "ellipse", x, y, w: 14, h: 14, fill: bg, stroke: c, weight: 1.2, g, name: "Type" });
+    k.items.push({ t: "ellipse", x: x + 4.5, y: y + 4.5, w: 5, h: 5, fill: c, g, name: "Type" });
+  } else if (kind === "send" || kind === "receive") {
+    k.items.push({ t: "rect", x, y: y + 2, w: 14, h: 10, fill: kind === "send" ? c : bg, stroke: c, weight: 1.2, g, name: "Type" });
+    k.line([[x, y + 2], [x + 7, y + 7], [x + 14, y + 2]], { arrow: false, color: kind === "send" ? bg : c, weight: 1.2, g, name: "Type" });
+  }
+}
+
+// Architecture: one row per group (a tier), top to bottom in the order given.
+// C4 model colours (Simon Brown, c4model.com): a person dark blue, the parts of the system lighter blue, a system
+// someone else owns grey, all with white words; relationships dashed.
+const C4 = { user: "#08427B", service: "#438DD5", database: "#438DD5", external: "#999999" };
+function sceneTiers(d, S, m) {
+  const k = sceneKit(S, m), px = k.px, nodes = d.nodes, c4 = d.notation === "c4";
+  const c4Look = (n) => ({ fill: C4[n.kind || "service"], stroke: mixHex(C4[n.kind || "service"], "#000000", 0.75), text: "#FFFFFF", weight: 1, radius: k.K.step.radius });
+  const size = nodes.map((n) => {
+    if (n.kind === "user" && !c4) return k.actorSize(n.label);
+    const b = k.boxSize(n.label), note = n.note ? k.size(n.note, { size: px(12), max: px(200) }) : { w: 0, h: 0 };
+    return { w: Math.max(b.w, note.w + 40), h: b.h + (n.note ? note.h + 2 : 0) + (n.kind === "database" ? 14 : 0) + (n.kind === "user" ? 22 : 0), noteH: note.h };
+  });
+  const tiers = [];
+  nodes.forEach((n) => { if (!tiers.includes(n.group || "")) tiers.push(n.group || ""); });
+  const at = new Map(nodes.map((n, i) => [n.id, i])), sameTier = (e) => (nodes[at.get(e.from)].group || "") === (nodes[at.get(e.to)].group || "");
+  // Neighbours stand far enough apart for the label of an arrow between them.
+  const GX = Math.max(px(48), ...d.edges.map((e) => (e.label && sameTier(e) ? k.tagSize(e.label).w + 44 : 0))) * k.gap, GY = px(76) * k.gap, P = px(20);
+  const rows = tiers.map((t) => nodes.map((n, i) => i).filter((i) => (nodes[i].group || "") === t));
+  const rowW = rows.map((r) => r.reduce((s, i) => s + size[i].w, 0) + GX * (r.length - 1));
+  const width = Math.max(...rowW) + 2 * P, pos = [], tier = [], top = [], names = [];
+  let y = 0;
+  rows.forEach((r, ti) => {
+    const name = tiers[ti], nameH = name ? k.size(name, { bold: 1, size: px(12) }).h + 8 : 0, H = Math.max(...r.map((i) => size[i].h));
+    top[ti] = y;
+    if (name) {
+      k.items.push({ t: "rect", x: 0, y, w: width, h: nameH + H + 2 * P, stroke: S.back, weight: 1, dash: true, radius: 12, name });
+      names.push({ ti, name, y: y + P - 6 });
+    }
+    let x = (width - rowW[ti]) / 2;
+    r.forEach((i) => { pos[i] = { x, y: y + P + nameH + (H - size[i].h) / 2, w: size[i].w, h: size[i].h }; tier[i] = ti; x += size[i].w + GX; });
+    y += nameH + H + 2 * P + GY;
+  });
+  // A tier's name goes top left, unless a line comes in or goes out through there: then top right.
+  const crossTier = d.edges.filter((e) => e.from !== e.to && tier[at.get(e.from)] !== tier[at.get(e.to)]);
+  names.forEach(({ ti, name, y: ny }) => {
+    const w = k.size(name, { bold: 1, size: px(12) }).w, xs = crossTier.flatMap((e) => [at.get(e.from), at.get(e.to)]).filter((i) => tier[i] === ti).map((i) => pos[i].x + pos[i].w / 2);
+    const right = xs.some((x) => x > P - 8 && x < P + w + 8);
+    k.text(name, right ? width - P - w : P, ny, { bold: 1, size: px(12), color: S.label });
+  });
+  const tags = [];
+  let under = 0;
+  d.edges.forEach((e) => {
+    const ia = at.get(e.from), ib = at.get(e.to), a = pos[ia], b = pos[ib];
+    if (ia === ib) return;
+    const ax = a.x + a.w / 2, bx = b.x + b.w / 2, ay = a.y + a.h / 2;
+    let pts, tag;
+    const clear = (q) => !pos.some((r, j) => j !== ia && j !== ib && q.slice(1).some((c, s2) => crosses(q[s2], c, r)));
+    if (tier[ia] === tier[ib]) {
+      const right = b.x > a.x;
+      pts = [[right ? a.x + a.w : a.x, ay], [right ? b.x : b.x + b.w, b.y + b.h / 2]];
+      tag = [(pts[0][0] + pts[1][0]) / 2, ay];
+      if (!clear(pts)) {
+        // A box between them: under the row instead, in the tier's bottom padding.
+        const cy = Math.max(a.y + a.h, ...pos.filter((r, j) => tier[j] === tier[ia]).map((r) => r.y + r.h)) + P / 2 + 6 * (under++ % 2);
+        pts = [[ax, a.y + a.h], [ax, cy], [bx, cy], [bx, b.y + b.h]];
+        tag = [(ax + bx) / 2, cy];
+      }
+    } else {
+      const down = tier[ib] > tier[ia], mid = top[down ? tier[ib] : tier[ia]] - GY / 2;
+      pts = ax === bx ? [[ax, down ? a.y + a.h : a.y], [bx, down ? b.y : b.y + b.h]] : [[ax, down ? a.y + a.h : a.y], [ax, mid], [bx, mid], [bx, down ? b.y : b.y + b.h]];
+      tag = ax === bx ? [ax, (pts[0][1] + pts[1][1]) / 2] : [(ax + bx) / 2, mid];
+      if (!clear(pts)) {
+        // It skips a tier with a box in the way: cross the tiers between where nothing stands, the gap nearest
+        // to it between two boxes, or else the tiers' own margin.
+        const near = top[down ? tier[ia] + 1 : tier[ia]] - GY / 2, ya = down ? a.y + a.h : a.y, yb = down ? b.y : b.y + b.h;
+        const gaps = pos.flatMap((r) => [r.x - GX / 2, r.x + r.w + GX / 2]).concat([P / 2, width - P / 2]).sort((u, v) => Math.abs(u - ax) - Math.abs(v - ax));
+        const cx = [ax, bx].concat(gaps).find((x) => clear([[x, near], [x, mid]])), q = [[ax, ya], [ax, near], [cx, near], [cx, mid], [bx, mid], [bx, yb]];
+        pts = q.filter((p2, i2) => i2 === 0 || p2[0] !== q[i2 - 1][0] || p2[1] !== q[i2 - 1][1]);
+        tag = cx === bx ? [bx, (mid + yb) / 2] : [(cx + bx) / 2, mid];
+      }
+    }
+    k.line(pts, { dash: c4, name: e.from + " → " + e.to }); // C4 draws relationships dashed
+    if (e.label) tags.push([e.label, tag]);
+  });
+  tags.forEach(([label, p]) => k.tag(label, p[0], p[1]));
+  nodes.forEach((n, i) => {
+    const p = pos[i], g = "n:" + n.id, look = c4 ? c4Look(n) : k.look(n);
+    if (n.kind === "user" && !c4) return k.actor(n, p.x + p.w / 2, p.y);
+    let ty = p.y + p.h / 2;
+    if (n.kind === "user") {
+      // C4's person: a round head over a rounded body, the name inside the body.
+      k.items.push({ t: "ellipse", x: p.x + p.w / 2 - 20, y: p.y, w: 40, h: 40, fill: look.fill, stroke: look.stroke, weight: 1, g, name: "Head" });
+      k.shape("rect", p.x, p.y + 30, p.w, p.h - 30, Object.assign({}, look, { radius: 18 }), { g, name: n.label });
+      ty = p.y + 30 + (p.h - 30) / 2;
+    } else
+    if (n.kind === "database") {
+      // A cylinder: a lid, a body and the bottom curve showing under it.
+      const e = 14, side = { arrow: false, color: look.stroke, weight: look.weight || 1, g, radius: 0, name: "Side" };
+      k.shape("ellipse", p.x, p.y + p.h - e, p.w, e, look, { g, radius: 0, name: "Bottom" });
+      k.items.push({ t: "rect", x: p.x, y: p.y + e / 2, w: p.w, h: p.h - e, fill: look.fill, g, name: n.label });
+      k.line([[p.x, p.y + e / 2], [p.x, p.y + p.h - e / 2]], side);
+      k.line([[p.x + p.w, p.y + e / 2], [p.x + p.w, p.y + p.h - e / 2]], side);
+      k.shape("ellipse", p.x, p.y, p.w, e, look, { g, radius: 0, name: "Lid" });
+      ty += e / 4;
+    } else k.shape("rect", p.x, p.y, p.w, p.h, look, { g, name: n.label, dash: n.kind === "external" && !c4 });
+    const noteH = n.note ? size[i].noteH + 2 : 0;
+    k.text(n.label, p.x + p.w / 2, ty - noteH / 2, { cx: 1, cy: 1, max: p.w - 16, color: look.text, bold: c4, g });
+    if (n.note) k.text(c4 ? "[" + n.note + "]" : n.note, p.x + p.w / 2, ty - noteH / 2 + k.size(n.label, { max: p.w - 16 }).h / 2 + 2, { cx: 1, size: px(12), max: p.w - 16, color: c4 ? "#FFFFFF" : S.label, g });
+  });
+  // C4: every diagram has a key. One entry per kind of part drawn, under the diagram.
+  const kinds = ["user", "service", "database", "external"].filter((kd) => nodes.some((n) => (n.kind || "service") === kd));
+  const keyName = { user: "Person", service: "Service", database: "Database", external: "External system" };
+  let lx = 0, ly = Math.max(...pos.map((q) => q.y + q.h)) + P + px(24);
+  if (tiers.some(Boolean)) ly = Math.max(ly, y - GY + px(24));
+  for (const kd of kinds) {
+    const look = c4 ? c4Look({ kind: kd }) : k.K.step, c = S.line, part = { arrow: false, color: c, weight: 1.2, name: "Key" };
+    if (kd === "user" && c4) {
+      k.items.push({ t: "ellipse", x: lx + 4, y: ly - 1, w: 8, h: 8, fill: look.fill, name: "Key" });
+      k.items.push({ t: "rect", x: lx, y: ly + 6, w: 16, h: 10, fill: look.fill, radius: 4, name: "Key" });
+    } else if (kd === "user") {
+      k.items.push({ t: "ellipse", x: lx + 4, y: ly, w: 8, h: 8, fill: S.bg, stroke: c, weight: 1.2, name: "Key" });
+      k.line([[lx + 1, ly + 16], [lx + 2, ly + 10], [lx + 14, ly + 10], [lx + 15, ly + 16]], part);
+    } else if (kd === "database") {
+      k.items.push({ t: "rect", x: lx, y: ly + 3, w: 16, h: 12, fill: look.fill, stroke: look.stroke, weight: 1, name: "Key" });
+      k.items.push({ t: "ellipse", x: lx, y: ly, w: 16, h: 6, fill: look.fill, stroke: look.stroke, weight: 1, name: "Key" });
+    } else k.items.push({ t: "rect", x: lx, y: ly + 1, w: 16, h: 14, fill: look.fill, stroke: look.stroke, weight: 1, radius: 3, dash: kd === "external" && !c4, name: "Key" });
+    lx += 22 + k.text(keyName[kd], lx + 22, ly + 8, { cy: 1, size: px(12), color: S.label }).w + px(20);
+  }
+  return k.done();
+}
+
+// Sitemap (the tree grows down) and mindmap (it grows out to both sides).
+function sceneTree(d, S, m) {
+  // A sitemap grows down, or right with direction right (Slickplan's horizontal view): parents left, children right.
+  const k = sceneKit(S, m), px = k.px, mind = d.type === "mindmap", wide = mind || d.direction === "right";
+  const kids = new Map(d.nodes.map((n) => [n.id, []])), child = new Set();
+  d.edges.forEach((e) => { kids.get(e.from).push(e.to); child.add(e.to); });
+  const root = d.nodes.find((n) => !child.has(n.id)).id, depth = new Map(), size = new Map(d.nodes.map((n) => [n.id, k.boxSize(n.label)]));
+  const walk = (id, dp) => { depth.set(id, dp); kids.get(id).forEach((c) => walk(c, dp + 1)); };
+  walk(root, 0);
+  // "along" runs away from the root, "across" is the other way.
+  const along = (id) => (wide ? size.get(id).w : size.get(id).h), across = (id) => (wide ? size.get(id).h : size.get(id).w);
+  const GA = px(wide ? 56 : 48) * k.gap, GC = px(wide ? 14 : 24) * k.gap, level = [], off = [];
+  d.nodes.forEach((n) => { const dp = depth.get(n.id); level[dp] = Math.max(level[dp] || 0, along(n.id)); });
+  level.reduce((s, v, i) => ((off[i] = s), s + v + GA), 0);
+  const span = new Map(), sum = (list) => list.reduce((s, c) => s + span.get(c), 0) + GC * Math.max(0, list.length - 1);
+  const measure = (id) => { kids.get(id).forEach(measure); span.set(id, Math.max(across(id), sum(kids.get(id)))); };
+  const pos = new Map();
+  const place = (id, from, side) => {
+    const c = kids.get(id), a = off[depth.get(id)], b = from + (span.get(id) - across(id)) / 2, z = size.get(id);
+    pos.set(id, wide ? { x: side > 0 ? a : -a - z.w, y: b } : { x: b, y: a });
+    let next = from + (span.get(id) - sum(c)) / 2;
+    c.forEach((x) => { place(x, next, side); next += span.get(x) + GC; });
+  };
+  measure(root);
+  if (!mind) place(root, 0, 1);
+  else {
+    // Half of the branches go right, the rest left, so the map stays balanced.
+    const all = kids.get(root), half = Math.ceil(all.length / 2), z = size.get(root);
+    pos.set(root, { x: -z.w / 2, y: -z.h / 2 });
+    [all.slice(0, half), all.slice(half)].forEach((list, s) => {
+      let next = -sum(list) / 2;
+      list.forEach((x) => { place(x, next, s ? -1 : 1); next += span.get(x) + GC; });
+    });
+    // The sides were measured from the root's level; they start beside the root itself.
+    const shift = z.w / 2 + GA - off[1];
+    pos.forEach((p, id) => { if (id !== root) p.x += (p.x >= 0 ? 1 : -1) * shift; });
+  }
+  // A mind map colours each branch from the root, its line and its boxes, so the eye follows one topic.
+  const hues = mind ? branchHues(S) : [], hue = new Map();
+  if (hues.length) kids.get(root).forEach((b, i) => { const paint = (id) => { hue.set(id, hues[i % hues.length]); kids.get(id).forEach(paint); }; paint(b); });
+  d.edges.forEach((e) => {
+    const a = pos.get(e.from), b = pos.get(e.to), za = size.get(e.from), zb = size.get(e.to);
+    if (mind) {
+      const right = b.x > a.x;
+      k.line([[right ? a.x + za.w : a.x, a.y + za.h / 2], [right ? b.x : b.x + zb.w, b.y + zb.h / 2]], { arrow: false, curve: true, color: hue.get(e.to) || S.line, name: e.from + " → " + e.to });
+    } else if (wide) {
+      const ay = a.y + za.h / 2, by = b.y + zb.h / 2, mid = b.x - GA / 2;
+      k.line(ay === by ? [[a.x + za.w, ay], [b.x, by]] : [[a.x + za.w, ay], [mid, ay], [mid, by], [b.x, by]], { arrow: false, name: e.from + " → " + e.to });
+    } else {
+      const ax = a.x + za.w / 2, bx = b.x + zb.w / 2, mid = b.y - GA / 2;
+      k.line(ax === bx ? [[ax, a.y + za.h], [bx, b.y]] : [[ax, a.y + za.h], [ax, mid], [bx, mid], [bx, b.y]], { arrow: false, name: e.from + " → " + e.to });
+    }
+  });
+  d.nodes.forEach((n) => {
+    const p = pos.get(n.id), z = size.get(n.id), dp = depth.get(n.id);
+    const h = hue.get(n.id), branch = h && Object.assign({}, k.K.step, { stroke: h, weight: dp === 1 ? 2 : 1.5 }, dp === 1 ? { fill: mixHex(h, S.bg, 0.14) } : null);
+    k.box(n, p.x, p.y, z.w, z.h, n.tone ? k.look(n) : dp === 0 ? k.K.start : branch || (dp === 1 ? k.main : k.K.step));
+  });
+  return k.done(d.edges.some((e) => e.label) ? ["Labels on the edges of a " + d.type + " are not drawn"] : []);
+}
+
+// Sequence: who is involved across the top, messages in the order given, downwards.
+function sceneSequence(d, S, m) {
+  const k = sceneKit(S, m), px = k.px, P = d.nodes, at = new Map(P.map((p, i) => [p.id, i]));
+  const head = P.map((p) => (p.kind === "actor" ? k.actorSize(p.label) : k.boxSize(p.label))), headH = Math.max(...head.map((h) => h.h));
+  const lab = d.edges.map((e) => (e.label ? k.size(e.label, { size: px(12), max: px(260) }) : { w: 0, h: 0 }));
+  // Columns are as far apart as their widest message needs.
+  const step = Math.max(px(150), ...head.map((h) => h.w + 24), ...d.edges.map((e, i) => (lab[i].w + 32) / (Math.abs(at.get(e.from) - at.get(e.to)) || 1))) * k.gap;
+  const cx = (i) => i * step;
+  // Room for fragments: a band for each heading (or else line) above a message, a margin under each fragment's last one.
+  const F = d.fragments || [], HEAD = px(26), FOOT = px(10);
+  const above = d.edges.map((e, i) => HEAD * (F.filter((f) => f.first === i).length + F.reduce((n, f) => n + (f.else || []).filter((o) => o.at === i).length, 0)));
+  const below = d.edges.map((e, i) => FOOT * F.filter((f) => f.last === i).length);
+  let y = headH + 28;
+  // A call to itself has its label beside the loop, so no room is kept above the line for one.
+  const rows = d.edges.map((e, i) => { y += above[i]; const top = y, self = e.from === e.to, h = self ? Math.max(16, lab[i].h) + 30 : lab[i].h + 24; y += h + below[i]; return { top, self, end: top + h }; });
+  P.forEach((p, i) => k.line([[cx(i), headH], [cx(i), y + 8]], { arrow: false, dash: true, color: S.back, radius: 0, name: "Lifeline" }));
+  const Y = d.edges.map((e, i) => rows[i].top + (rows[i].self ? 8 : lab[i].h + 6));
+  // Each fragment spans the lifelines its messages touch, wider by the fragments nested inside it, so frames never cross.
+  const inside = (a, b) => a !== b && b.first >= a.first && b.last <= a.last && !(b.first === a.first && b.last === a.last && F.indexOf(b) < F.indexOf(a));
+  const depth = (f) => Math.max(0, ...F.filter((g) => inside(f, g)).map((g) => depth(g) + 1));
+  // The bands above message i, top to bottom: else lines first (outer fragment first), then fragments starting there.
+  const band = (i, who) => {
+    const elses = F.filter((f) => (f.else || []).some((o) => o.at === i)).sort((a, b) => depth(b) - depth(a)).map((f) => f.else.find((o) => o.at === i));
+    const starts = F.filter((f) => f.first === i).sort((a, b) => depth(b) - depth(a));
+    return elses.concat(starts).indexOf(who);
+  };
+  const frames = () => F.forEach((f) => {
+    const run = d.edges.slice(f.first, f.last + 1), cols = run.flatMap((e) => [at.get(e.from), at.get(e.to)]);
+    const pad = px(22) + px(10) * depth(f), selfW = run.some((e) => e.from === e.to) ? Math.max(...run.filter((e) => e.from === e.to).map((e) => 56 + k.size(e.label || "", { size: px(12) }).w)) : 0;
+    const x0 = cx(Math.min(...cols)) - pad, x1 = Math.max(cx(Math.max(...cols)) + pad, cx(Math.max(...cols)) + selfW + px(10));
+    // Its top is one of the bands kept above its first message, its bottom one of the margins under its last;
+    // outer fragments take the outer band and margin.
+    const y0 = rows[f.first].top - above[f.first] + HEAD * band(f.first, f) + px(2);
+    const y1 = rows[f.last].end + FOOT * (F.filter((g) => g.last === f.last && depth(g) < depth(f)).length + 1) - px(4);
+    // The operator in a pentagon at the top left, the guard beside it. Its patch of background goes first, so the
+    // lifelines and bars run under the word while the frame's own edge stays drawn over the patch.
+    const z = k.size(f.kind, { bold: 1, size: px(12) }), tw = z.w + 16, th = z.h + 8;
+    k.items.push({ t: "rect", x: x0, y: y0, w: tw, h: th, fill: S.bg, name: "Operator" });
+    k.items.push({ t: "rect", x: x0, y: y0, w: x1 - x0, h: y1 - y0, stroke: S.line, weight: 1, name: f.kind + (f.label ? " [" + f.label + "]" : "") });
+    k.line([[x0, y0 + th], [x0 + tw - 6, y0 + th], [x0 + tw, y0 + th - 6], [x0 + tw, y0]], { arrow: false, color: S.line, weight: 1, name: "Operator" });
+    k.text(f.kind, x0 + 8, y0 + 4, { bold: 1, size: px(12), color: S.title });
+    // A guard on a patch of background, so no lifeline runs through its words.
+    const guard = (str, gx, gy) => { const g = k.size(str, { size: px(12) }); k.items.push({ t: "rect", x: gx - 3, y: gy, w: g.w + 6, h: g.h, fill: S.bg, name: "Guard" }); k.text(str, gx, gy, { size: px(12), color: S.label }); };
+    if (f.label) guard("[" + f.label + "]", x0 + tw + 8, y0 + 4);
+    (f.else || []).forEach((o) => {
+      const ly = rows[o.at].top - above[o.at] + HEAD * band(o.at, o) + px(4);
+      k.line([[x0, ly], [x1, ly]], { arrow: false, dash: true, color: S.line, weight: 1, name: "Else" });
+      guard("[" + (o.label || "else") + "]", x0 + 8, ly + 4);
+    });
+  });
+  // Activation: a participant is busy from the call it gets until its reply to the caller.
+  const BW = 10, bars = [];
+  d.edges.forEach((e, i) => {
+    if (e.kind === "reply" || e.from === e.to) return;
+    const j = d.edges.findIndex((r, n) => n > i && r.kind === "reply" && r.from === e.to && r.to === e.from);
+    if (j > 0) bars.push({ p: at.get(e.to), y0: Y[i], y1: Y[j] });
+  });
+  bars.forEach((b) => k.items.push({ t: "rect", x: cx(b.p) - BW / 2, y: b.y0, w: BW, h: b.y1 - b.y0, fill: S.bg, stroke: S.line, weight: 1, name: "Activation" }));
+  frames(); // over the bars, under the messages
+  // A message starts and ends at the edge of a bar its lifeline has at that height.
+  const busy = (p, yy) => bars.some((b) => b.p === p && yy >= b.y0 - 0.5 && yy <= b.y1 + 0.5);
+  const end = (p, yy, toward) => cx(p) + (busy(p, yy) ? Math.sign(toward - cx(p)) * BW / 2 : 0);
+  d.edges.forEach((e, i) => {
+    const pa = at.get(e.from), pb = at.get(e.to), ya = Y[i], reply = e.kind === "reply";
+    const a = end(pa, ya, cx(pb)), b = end(pb, ya, cx(pa));
+    if (rows[i].self) {
+      const s = cx(pa) + (busy(pa, ya) ? BW / 2 : 0);
+      k.line([[s, ya], [s + 40, ya], [s + 40, ya + 16], [s, ya + 16]], { name: e.label || "Message" });
+      if (e.label) k.text(e.label, s + 48, ya + 8, { cy: 1, size: px(12), color: S.label });
+    } else {
+      // UML: a call the sender waits on has a filled head, one it does not wait on (async) an open head, an answer is dashed.
+      k.line([[a, ya], [b, ya]], { arrow: reply || e.kind === "async" ? "open" : true, dash: reply, color: reply ? S.back : S.line, radius: 0, name: e.label || "Message" });
+      if (e.label) k.text(e.label, (a + b) / 2, rows[i].top, { cx: 1, size: px(12), max: px(260), color: S.label });
+    }
+  });
+  P.forEach((p, i) => {
+    if (p.kind === "actor") k.actor(p, cx(i), headH - head[i].h);
+    else k.box(p, cx(i) - head[i].w / 2, headH - head[i].h, head[i].w, head[i].h, k.look(p)); // a rectangle head, in colour only when the caller gives it a tone
+  });
+  return k.done(d.edges.length ? [] : ["No messages: a sequence diagram is about who calls whom"]);
+}
+
+// Use case: the system as a box of ovals, the people who start things on its
+// left, the ones it calls on its right.
+function sceneUsecase(d, S, m) {
+  const k = sceneKit(S, m), px = k.px, actors = d.nodes.filter((n) => n.kind === "actor"), cases = d.nodes.filter((n) => n.kind !== "actor");
+  const isRight = (a) => !d.edges.some((e) => e.from === a.id) && d.edges.some((e) => e.to === a.id);
+  const sides = [actors.filter((a) => !isRight(a)), actors.filter(isRight)];
+  const cz = cases.map((c) => { const z = k.size(c.label, { max: px(170) }); return { w: z.w + 56, h: Math.max(px(48), z.h + 28) }; });
+  const nCols = cases.length > 6 ? 2 : 1, per = Math.ceil(cases.length / nCols) || 1, cw = Math.max(px(160), ...cz.map((z) => z.w));
+  const GY = px(36) * k.gap, GX = px(64), P = px(28), AG = px(96);
+  const colH = (c) => cz.slice(c * per, (c + 1) * per).reduce((s, z) => s + z.h + GY, -GY);
+  const H = Math.max(px(120), colH(0), nCols > 1 ? colH(1) : 0) + 2 * P, W = nCols * cw + (nCols - 1) * GX + 2 * P;
+  const az = sides.map((list) => list.map((a) => k.actorSize(a.label))), sideW = az.map((list) => (list.length ? Math.max(...list.map((z) => z.w)) : 0));
+  const bx = sides[0].length ? sideW[0] + AG : 0, pos = new Map();
+  k.items.push({ t: "rect", x: bx, y: 0, w: W, h: H, fill: S.bg, stroke: S.line, weight: 1, radius: 4, name: "System" });
+  if (d.title) k.text(d.title, bx + 12, 8, { bold: 1, size: px(13), max: W - 24, color: S.title }); // UML: the subject's name, top left
+  cases.forEach((c, i) => {
+    const col = Math.floor(i / per), z = cz[i];
+    const y = P + (H - 2 * P - colH(col)) / 2 + cz.slice(col * per, i).reduce((s, q) => s + q.h + GY, 0);
+    pos.set(c.id, { x: bx + P + col * (cw + GX), y, w: cw, h: z.h, col, row: i - col * per });
+  });
+  sides.forEach((list, s) => list.forEach((a, i) => {
+    const z = az[s][i], x = s ? bx + W + AG + sideW[1] / 2 : sideW[0] / 2;
+    pos.set(a.id, { x: x - z.w / 2, y: (H * (i + 1)) / (list.length + 1) - z.h / 2, w: z.w, h: z.h, actor: true });
+  }));
+  const tags = [];
+  let side = 0; // runs around the right of the column, each in its own lane
+  d.edges.forEach((e) => {
+    const a = pos.get(e.from), b = pos.get(e.to);
+    if (e.from === e.to) return;
+    const mid = (p) => [p.x + p.w / 2, p.y + (p.actor ? 24 : p.h / 2)], ma = mid(a), mb = mid(b);
+    // Each end leaves from the side that faces the other.
+    const edge = (p, c, to) => (p.actor ? [c[0] + (to[0] > c[0] ? 16 : -16), c[1]] : [to[0] > c[0] ? p.x + p.w : p.x, c[1]]);
+    let pts;
+    if (!a.actor && !b.actor && a.col === b.col) {
+      const down = b.y > a.y;
+      if (Math.abs(a.row - b.row) === 1) pts = [[ma[0], down ? a.y + a.h : a.y], [mb[0], down ? b.y : b.y + b.h]];
+      else { const out = a.x + a.w + 6 + 8 * (side++ % 3); pts = [[a.x + a.w, ma[1]], [out, ma[1]], [out, mb[1]], [b.x + b.w, mb[1]]]; }
+    } else pts = [edge(a, ma, mb), edge(b, mb, ma)];
+    const link = a.actor || b.actor;
+    k.line(pts, { arrow: link ? false : "open", dash: !link, name: e.from + " → " + e.to });
+    // The label sits beside an upright line, not on it: the line is short.
+    const upright = pts.length > 2 || pts[0][0] === pts[1][0], end = pts[pts.length - 1];
+    // A run around the side carries its label on itself; a short upright line has it beside.
+    // UML writes the two stereotypes in guillemets: «include», «extend».
+    const tagText = /^(include|extend)$/i.test(e.label || "") ? "«" + e.label.toLowerCase() + "»" : e.label;
+    if (e.label) tags.push([tagText, pts.length > 2 ? [pts[1][0], (pts[1][1] + pts[2][1]) / 2] : [(pts[0][0] + end[0]) / 2 + (upright ? k.tagSize(tagText).w / 2 + 8 : 0), (pts[0][1] + end[1]) / 2]]);
+  });
+  d.nodes.forEach((n) => {
+    const p = pos.get(n.id), look = k.look(n);
+    if (p.actor) return k.actor(n, p.x + p.w / 2, p.y);
+    k.shape("ellipse", p.x, p.y, p.w, p.h, look, { g: "n:" + n.id, name: n.label, radius: 0 });
+    k.text(n.label, p.x + p.w / 2, p.y + p.h / 2, { cx: 1, cy: 1, max: px(170), color: look.text, g: "n:" + n.id });
+  });
+  tags.forEach(([label, p]) => k.tag(label, p[0], p[1])); // over the ovals: a label beside a short run may reach onto one
+  return k.done(actors.length ? [] : ["No actor: a use case diagram shows who uses the system"]);
+}
+
+// What a scene is painted with: text measured and written in the diagram's fonts, and one layer per item.
+async function scenePainter(S, words) {
+  const fonts = await diagramFonts(S, words);
+  for (const f in fonts) await figma.loadFontAsync(fonts[f]);
+  const solid = (hex) => [{ type: "SOLID", color: hexToRGB(hex) }];
+  const write = (str, size, bold, max) => {
+    const t = figma.createText();
+    t.fontName = bold ? fonts.title : fonts.text;
+    t.fontSize = size;
+    t.characters = str;
+    if (max && t.width > max) {
+      t.textAutoResize = "HEIGHT";
+      t.resize(max, t.height);
+    }
+    return t;
+  };
+  // Only Figma knows how big a text is: write it, read its size, take it away again.
+  const known = new Map();
+  const m = (str, size, bold, max) => {
+    const key = [str, size, bold, max].join("\u0001");
+    if (!known.has(key)) {
+      const t = write(str, size, bold, max);
+      known.set(key, { w: t.width, h: t.height });
+      t.remove();
+    }
+    return known.get(key);
+  };
+  // The layer for one item, and the item's top-left in scene coordinates; the caller places it.
+  const paint = async (it) => {
+    let n, x = it.x, y = it.y;
+    if (it.t === "text") {
+      n = write(it.text, it.size, it.bold, it.w + 0.5);
+      n.fills = solid(it.color);
+      if (it.align !== "LEFT") n.textAlignHorizontal = it.align;
+      n.name = it.text;
+      // Turned about its top-left, it then runs upwards from there: that corner goes to the bottom of its box.
+      if (it.rot) { n.rotation = it.rot; y = it.y + it.w; }
+    } else if (it.t === "line") {
+      const p = it.pts, last = p.length - 1;
+      x = Math.min.apply(null, p.map((q) => q[0]));
+      y = Math.min.apply(null, p.map((q) => q[1]));
+      n = figma.createVector();
+      const bend = it.curve && last === 1 ? (p[1][0] - p[0][0]) / 2 : 0;
+      await n.setVectorNetworkAsync({
+        vertices: p.map((q, i) => ({ x: q[0] - x, y: q[1] - y, strokeCap: it.arrow && i === last ? (it.arrow === "open" ? "ARROW_LINES" : "ARROW_EQUILATERAL") : "NONE", cornerRadius: i && i < last ? it.radius || 0 : 0 })),
+        segments: p.slice(1).map((q, i) => (bend ? { start: i, end: i + 1, tangentStart: { x: bend, y: 0 }, tangentEnd: { x: -bend, y: 0 } } : { start: i, end: i + 1 })),
+        regions: [],
+      });
+      n.strokes = solid(it.color);
+      n.strokeWeight = it.weight;
+      n.fills = [];
+      if (it.dash) n.dashPattern = [6, 4];
+      n.name = it.name || "Line";
+    } else {
+      n = it.t === "ellipse" ? figma.createEllipse() : it.t === "diamond" ? figma.createPolygon() : figma.createRectangle();
+      if (it.t === "diamond") n.pointCount = 4;
+      n.resize(Math.max(it.w, 1), Math.max(it.h, 1));
+      n.fills = it.image ? [{ type: "IMAGE", imageHash: it.image, scaleMode: "CROP", imageTransform: [[1, 0, 0], [0, it.crop || 1, 0]] }] : it.fill ? solid(it.fill) : [];
+      if (it.stroke) {
+        n.strokes = solid(it.stroke);
+        n.strokeWeight = it.weight || 1;
+        if (it.dash) n.dashPattern = [6, 4];
+      }
+      if (it.radii) [n.topLeftRadius, n.topRightRadius, n.bottomRightRadius, n.bottomLeftRadius] = it.radii;
+      else if (it.radius && it.t !== "ellipse") n.cornerRadius = Math.min(it.radius, Math.min(it.w, it.h) / 2);
+      n.name = it.name || (it.t === "rect" ? "Box" : it.t === "ellipse" ? "Oval" : "Diamond");
+    }
+    return { n, x, y };
+  };
+  return { m, write, solid, paint };
+}
+
+// The layers of a diagram's nodes that still sit in its frame, and their boxes in the frame's coordinates.
+async function layersOf(frame, ids) {
+  const out = {};
+  for (const id in ids) {
+    const n = await figma.getNodeByIdAsync(ids[id]);
+    if (n && !n.removed && n.parent === frame) out[id] = n;
+  }
+  return out;
+}
+const boxesOf = (layers) => {
+  const out = {};
+  for (const id in layers) out[id] = [layers[id].x, layers[id].y, layers[id].width, layers[id].height].map(Math.round);
+  return out;
+};
+
+// Redraws the lines of a graph diagram (state, ERD) that meet a box the user moved or resized; true when it did.
+async function rerouteDiagram(frame) {
+  let d = null;
+  try { d = JSON.parse(frame.getPluginData("diagram")); } catch (e) {}
+  if (!d || !d.layers) return false;
+  const L = d.layers, now = boxesOf(await layersOf(frame, L.nodes));
+  const moved = new Set(Object.keys(now).filter((id) => String(now[id]) !== String(L.boxes[id])));
+  if (!moved.size) return false;
+  // shortcut: a loop on one box, and a box dragged out of the frame, keep their old lines; redraw the diagram for those.
+  const todo = d.edges.map((e, i) => i).filter((i) => {
+    const e = d.edges[i];
+    return e.from !== e.to && now[e.from] && now[e.to] && (moved.has(e.from) || moved.has(e.to));
+  });
+  const S = lookFor(d.type, d.style && d.style.kinds && d.style.tones ? d.style : DIAGRAM_STYLE), erd = d.type === "erd";
+  const { m, paint } = await scenePainter(S, todo.map((i) => d.edges[i].label || ""));
+  let at = 0; // under the boxes, as when drawn
+  for (const i of todo) {
+    const e = d.edges[i];
+    for (const id of L.edges[i].ids) {
+      const old = await figma.getNodeByIdAsync(id);
+      if (old && !old.removed) old.remove();
+    }
+    // shortcut: lines are not routed around other boxes, and several lines on one side meet at its middle. Upgrade if users ask.
+    const k = sceneKit(S, m), node = (id) => d.nodes.find((n) => n.id === id), j = erd ? erdJoin(node(e.from), node(e.to)) : null;
+    k.notation = d.notation;
+    const pts = j ? routeRows(now[e.from], now[e.to], erdRowY(k.px, j.a, now[e.from][3]), erdRowY(k.px, j.b, now[e.to][3])) : routeBetween(now[e.from], now[e.to]);
+    const seg = Math.floor((pts.length - 1) / 2), mid = [(pts[seg][0] + pts[seg + 1][0]) / 2, (pts[seg][1] + pts[seg + 1][1]) / 2];
+    graphEdge(k, S, erd, e, i, pts, L.edges[i].back, mid);
+    L.edges[i].ids = [];
+    for (const it of k.items) {
+      const { n, x, y } = await paint(it);
+      frame.insertChild(at++, n);
+      n.x = x;
+      n.y = y;
+      L.edges[i].ids.push(n.id);
+    }
+  }
+  L.boxes = now;
+  frame.setPluginData("diagram", JSON.stringify(d));
+  return true;
+}
+
+// Paints a scene into frame, which is empty: new, or cleared for a redraw.
+// A screen flow shows the frames themselves: each node's screen exported once, small, as an image. A tall page shows
+// its top part. Screens that cannot be found are drawn blank, and said.
+async function screenThumbs(nodes, px, warnings) {
+  const MAX = px(440);
+  return Promise.all(nodes.map(async (n) => {
+    if (!n.screen) return n;
+    const f = await figma.getNodeByIdAsync(n.screen);
+    if (!f || !("exportAsync" in f) || !f.width) {
+      warnings.push('Screen "' + n.screen + '" of node "' + n.id + '" is not in this file: it is drawn blank');
+      return Object.assign({ label: n.id }, n);
+    }
+    // A phone screen 200 wide, a wide (desktop, tablet) one 280, so its words stay about as big.
+    const W = f.width > f.height ? px(280) : px(200), full = W * f.height / f.width, h = Math.min(full, MAX);
+    const bytes = await f.exportAsync({ format: "PNG", constraint: { type: "WIDTH", value: W * 2 } });
+    // The layers that lead somewhere in the prototype, by where they lead, scaled onto the picture: a line to that
+    // screen starts from the button itself. Only those in the part of the page the picture shows.
+    const hot = {}, k = W / f.width, fb = f.absoluteBoundingBox;
+    const linked = fb && f.findAll ? f.findAll((c) => Array.isArray(c.reactions) && c.reactions.length > 0) : [];
+    for (const c of linked) {
+      const b = c.absoluteBoundingBox;
+      if (!b) continue;
+      for (const r of c.reactions) for (const a of r.actions || (r.action ? [r.action] : [])) {
+        if (!a || a.type !== "NODE" || !a.destinationId || hot[a.destinationId]) continue;
+        const box = { x: (b.x - fb.x) * k, y: (b.y - fb.y) * k, w: b.width * k, h: b.height * k };
+        if (box.y + box.h <= h) hot[a.destinationId] = box;
+      }
+    }
+    return Object.assign({}, n, { label: n.label || f.name, thumb: { w: W, h, crop: h / full, hash: figma.createImage(bytes).hash, hot } });
+  }));
+}
+
+async function drawScene(frame, spec, scene) {
+  const shown = [];
+  if (spec.type === "screenflow") spec = Object.assign({}, spec, { stored: spec.nodes, nodes: await screenThumbs(spec.nodes, (n) => Math.round(n * ((spec.style && spec.style.scale) || 1)), shown) });
+  const { nodes, edges, title, type } = spec, PAD = 40;
+  const S = lookFor(spec.type, spec.style && spec.style.kinds && spec.style.tones ? spec.style : DIAGRAM_STYLE);
+  const words = [title];
+  for (const n of nodes) {
+    words.push(n.label || "", n.note || "", n.group || "");
+    for (const f of n.fields || []) words.push(f.name || "", f.type || "", f.text || "");
+  }
+  const { m, write, solid, paint } = await scenePainter(S, words.concat(edges.map((e) => e.label || "")));
+  const sc = scene(spec, S, m);
+  frame.name = title || DIAGRAM_TYPES[type].name;
+  frame.fills = solid(S.bg);
+  frame.cornerRadius = 16;
+  let top = PAD, wide = sc.w;
+  if (title) {
+    const t = write(title, Math.round(18 * (S.scale || 1)), true);
+    t.fills = solid(S.title);
+    t.name = title; // named as drawn, so a retyped title is seen
+    frame.appendChild(t);
+    t.x = PAD;
+    t.y = PAD;
+    top += t.height + 24;
+    wide = Math.max(wide, t.width);
+  }
+  const groups = new Map(), edgeLayers = edges.map(() => []);
+  for (const it of sc.items) {
+    const { n, x, y } = await paint(it);
+    frame.appendChild(n);
+    n.x = PAD + x;
+    n.y = top + y;
+    if (it.g) groups.set(it.g, (groups.get(it.g) || []).concat(n));
+    if (it.e !== undefined) edgeLayers[it.e].push(n.id);
+  }
+  // What belongs to one node moves as one: a group named after it.
+  const ids = {};
+  for (const n of nodes) {
+    const parts = groups.get("n:" + n.id);
+    if (!parts) continue;
+    // Grouped where its first layer was, not on top: what was drawn after it (an edge's label) stays over it.
+    const one = parts.length > 1 ? figma.group(parts, frame, frame.children.indexOf(parts[0])) : parts[0];
+    one.name = n.label || n.kind || n.id;
+    ids[n.id] = one.id;
+  }
+  frame.resize(Math.max(wide, 1) + 2 * PAD, sc.h + top + PAD);
+  // The model is kept whole on the frame: the layers alone do not say what connects to what.
+  // Graph types also keep which layers draw each node and edge, and where the boxes were, so dragging a box can redraw its lines.
+  const layers = sc.items.some((it) => it.e !== undefined) ? {
+    nodes: ids, boxes: boxesOf(await layersOf(frame, ids)),
+    edges: edgeLayers.map((l, i) => ({ ids: l, back: sc.items.some((it) => it.e === i && it.back) })),
+  } : undefined;
+  frame.setPluginData("diagram", JSON.stringify({ type, title, style: spec.style, direction: spec.direction, scene: true, nodes: spec.stored || nodes, edges, fragments: spec.fragments.length ? spec.fragments : undefined, notation: spec.notation || undefined, nodeLayers: ids, layers }));
+  const out = Object.assign(summarize(frame), { diagram: type, nodes: ids, edges: edges.length });
+  const warnings = spec.notes.concat(shown, sc.warnings, modelWarnings(type, nodes, edges));
+  if (warnings.length) out.warnings = warnings;
+  return out;
+}
+
+// Holes in the model of the types drawn as a scene, as a userflow has diagramWarnings: things to ask the user, never to fill in.
+function modelWarnings(type, nodes, edges) {
+  const w = [], name = (n) => '"' + (n.label || n.id) + '"', byId = new Map(nodes.map((n) => [n.id, n]));
+  const outs = (n) => edges.filter((e) => e.from === n.id && e.to !== n.id), ins = (n) => edges.filter((e) => e.to === n.id && e.from !== n.id);
+  if (type === "activity") return diagramWarnings(nodes, edges);
+  if (type === "erd") {
+    for (const n of nodes) if ((n.fields || []).length && !n.fields.some((f) => f.key === "pk")) w.push("Table " + name(n) + " has no primary key (pk): which column, or columns, tell one row from another?");
+    for (const e of edges) if (!erdEnds(e.label)) w.push("Relation " + name(byId.get(e.from)) + " → " + name(byId.get(e.to)) + " has no cardinality: is it 1 : 1, 1 : N or N : M?");
+  }
+  if (type === "bpmn") {
+    // A flow between two pools is a message, not a step of either process: each pool's own flow is checked alone.
+    const pool = (id) => (byId.get(id) || {}).pool || "", msgs = edges.filter((e) => pool(e.from) !== pool(e.to));
+    edges = edges.filter((e) => pool(e.from) === pool(e.to));
+    for (const e of msgs) for (const id of [e.from, e.to]) if (["gateway", "parallel"].includes(byId.get(id).kind))
+      w.push("Message flow " + name(byId.get(e.from)) + " → " + name(byId.get(e.to)) + " touches a gateway; BPMN lets a message flow start or end only at a task or an event");
+    for (const n of nodes) {
+      const kind = n.kind || "task", o = outs(n);
+      if (kind !== "end" && !o.length) w.push(name(n) + " leads nowhere: what happens next, or is it an end event?");
+      if (kind !== "start" && !ins(n).length) w.push(name(n) + " cannot be reached: no flow leads into it");
+      if (kind === "gateway" && o.length > 1 && o.some((e) => !e.label)) w.push("Gateway " + name(n) + " has a branch with no condition");
+    }
+    // Only one branch of an exclusive gateway runs, so a parallel gateway waiting for two of them waits forever.
+    const reach = (from) => {
+      const seen = new Set([from]);
+      for (const todo = [from]; todo.length; ) {
+        const u = todo.pop();
+        for (const e of edges) if (e.from === u && !seen.has(e.to)) { seen.add(e.to); todo.push(e.to); }
+      }
+      return seen;
+    };
+    for (const g of nodes.filter((n) => n.kind === "gateway" && outs(n).length > 1)) {
+      const branches = outs(g).map((e) => reach(e.to));
+      for (const j of nodes.filter((n) => n.kind === "parallel" && ins(n).length > 1))
+        if (branches.filter((r) => r.has(j.id)).length > 1) w.push("Parallel gateway " + name(j) + " waits for branches of exclusive gateway " + name(g) + ", of which only one runs: the process stops there. Join them with a gateway (kind gateway) instead");
+    }
+  }
+  if (type === "state") {
+    for (const n of nodes) {
+      if (n.kind === "start" || n.kind === "end") continue;
+      if (!outs(n).length) w.push("Nothing leaves state " + name(n) + ": is it a final state (an edge to an end)?");
+      if (!ins(n).length) w.push("No transition leads into state " + name(n) + ": how does it begin?");
+    }
+    if (!nodes.some((n) => n.kind === "start")) w.push("No start: which state does it begin in?");
+  }
+  if (type === "usecase") {
+    const actor = (id) => (byId.get(id) || {}).kind === "actor";
+    for (const n of nodes) if (n.kind !== "actor" && !edges.some((e) => (e.from === n.id && (actor(e.to) || e.label)) || (e.to === n.id && (actor(e.from) || e.label))))
+      w.push("Use case " + name(n) + " has no actor and is not included in or extending another: who starts it?");
+  }
+  return w;
 }
 
 // ---------- design audit ----------
@@ -980,6 +3043,81 @@ const handlers = {
     if (parent.type === "PAGE" && params.x == null && params.y == null) placeInFreeSpace(s, parent);
     return summarize(s);
   },
+
+  // A whole flow in one call: the caller says what connects to what, the
+  // layout and the drawing happen here, as ordinary editable layers.
+  async create_diagram(params) {
+    // The look: the one the caller named, else the style tab's, else the one saved by the desktop app.
+    await choiceReady;
+    // No type named: the one picked in the style tab, here rather than only in list_files, which a
+    // server older than the plugin drops. Mermaid names its own type in its first word.
+    const type = params.type || (params.mermaid ? "" : pickedType);
+    const spec = diagramSpec(Object.assign({}, params, type ? { type } : null, { style_def: params.style_def || chosenStyle() || params.style_fallback }));
+    const frame = figma.createFrame();
+    figma.currentPage.appendChild(frame);
+    const out = await drawDiagram(frame, spec);
+    placeInFreeSpace(frame, figma.currentPage);
+    Object.assign(out, { x: frame.x, y: frame.y }); // drawn at 0,0, then moved clear of the page's content
+    figma.viewport.scrollAndZoomIntoView([frame]);
+    return out;
+  },
+
+  // The flow a diagram frame holds, as it stands now: what was drawn, plus any
+  // wording the user has since changed on the canvas.
+  async get_diagram(params) {
+    const d = await loadDiagram(await node(params.node_id));
+    return { id: params.node_id, type: d.type, title: d.title, direction: d.direction || undefined, nodes: d.nodes, edges: d.edges, fragments: d.fragments && d.fragments.length ? d.fragments : undefined, notation: d.notation || undefined };
+  },
+
+  // Change a drawn flow and draw it again in the same frame, in the same
+  // place. The frame is the source: only what changes is passed.
+  async update_diagram(params) {
+    const frame = await node(params.node_id);
+    const old = await loadDiagram(frame);
+    let next;
+    if (params.mermaid) next = { title: old.title, mermaid: params.mermaid };
+    else {
+      const gone = new Set(params.remove_nodes || []);
+      for (const id of gone) if (!old.nodes.some((n) => n.id === id)) throw new Error('remove_nodes names "' + id + '", which is not in this diagram');
+      const nodes = old.nodes.filter((n) => !gone.has(n.id));
+      for (const n of params.nodes || []) {
+        const i = nodes.findIndex((x) => x.id === n.id);
+        if (i < 0) nodes.push(n);
+        else nodes[i] = Object.assign({}, nodes[i], n);
+      }
+      const same = (a, b) => a.from === b.from && a.to === b.to;
+      const cut = params.remove_edges || [];
+      for (const e of cut) if (!old.edges.some((x) => same(x, e))) throw new Error("remove_edges names " + e.from + " → " + e.to + ", which is not in this diagram");
+      let edges = old.edges.filter((e) => !gone.has(e.from) && !gone.has(e.to) && !cut.some((c) => same(c, e)));
+      // Messages have an order and may repeat between the same two: a new list replaces the old one.
+      if (old.type === "sequence" && params.edges) edges = [];
+      for (const e of params.edges || []) {
+        const i = old.type === "sequence" ? -1 : edges.findIndex((x) => same(x, e));
+        if (i < 0) edges.push(e);
+        else edges[i] = Object.assign({}, edges[i], e);
+      }
+      next = { title: old.title, nodes, edges };
+      // Fragments point at messages by index: a new list of messages takes a new list of fragments, or none.
+      if (old.type === "sequence") next.fragments = params.fragments || (params.edges ? [] : old.fragments);
+      if (old.type === "sequence" && params.edges && !params.fragments && old.fragments.length) next.notes = ["The fragments went with the old messages; pass fragments with the new ones to draw them again"];
+    }
+    if (params.title !== undefined && params.title !== null) next.title = params.title;
+    next.type = old.type;
+    next.direction = params.direction || old.direction;
+    next.notation = params.notation || old.notation;
+    if (params.type && params.type !== old.type && !params.mermaid) {
+      next.nodes = convertDiagram(old.type, params.type, next.nodes);
+      next.type = params.type;
+    }
+    next.style_def = params.style_def || old.style; // a diagram keeps its look unless a new one is asked for
+    const spec = diagramSpec(next); // checked before the old drawing is touched
+    const was = { x: frame.x, y: frame.y, w: frame.width, h: frame.height };
+    for (const c of frame.children.slice()) c.remove();
+    const out = await drawDiagram(frame, spec);
+    makeRoom(frame, was);
+    return out;
+  },
+
 
   async create_rectangle(params) {
     const r = figma.createRectangle();
@@ -1935,8 +4073,124 @@ async function postSelection() {
 figma.on("selectionchange", postSelection);
 // The window names the open page, which tools act on and the user can change.
 figma.clientStorage.getAsync("theme").then((t) => t && figma.ui.postMessage({ theme: t }), () => {});
+const clampSize = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(+v) || lo));
+figma.clientStorage.getAsync("winSize").then((z) => z && z.w && z.h && figma.ui.postMessage({ winSize: z }), () => {});
+let lang = "en"; // the window's language; errors sent to the AI stay English
+figma.clientStorage.getAsync("lang").then((l) => { if (l === "vi") { lang = l; figma.ui.postMessage({ lang }); } }, () => {});
+const say = (en, vi) => (lang === "vi" ? vi : en);
+
+// ---------- style tab ----------
+
+let previewType = "userflow"; // the type the style tab shows a sample of
+// The one selected layer when it is a diagram drawn here, else null.
+const selectedDiagram = () => {
+  const sel = figma.currentPage.selection, n = sel.length === 1 ? sel[0] : null;
+  return n && n.getPluginData && n.getPluginData("diagram") ? n : null;
+};
+// While a diagram is selected, a change of look in the tab is drawn on it at once. One redraw
+// runs at a time; changes that arrive meanwhile (a colour being dragged) end in one more.
+let applying = false, applyAgain = false, liveId = "";
+async function liveApply() {
+  const n = selectedDiagram();
+  if (!n) return;
+  if (applying) return void (applyAgain = true);
+  applying = true;
+  try {
+    do {
+      applyAgain = false;
+      await handlers.update_diagram({ node_id: n.id, style_def: resolveDiagramStyle(diagramChoice) });
+    } while (applyAgain);
+  } catch (e) {} // the diagram was deleted meanwhile: nothing to redraw
+  applying = false;
+}
+// Selecting a diagram shows its own type in the tab, so Apply does not turn it into another by accident.
+figma.on("selectionchange", () => {
+  const n = selectedDiagram(), id = n ? n.id : "";
+  if (id === liveId) return;
+  liveId = id;
+  if (n) {
+    try { previewType = JSON.parse(n.getPluginData("diagram")).type || "userflow"; } catch (e) {}
+    if (!DIAGRAM_TYPES[previewType]) previewType = "userflow";
+  } else if (pickedType) previewType = pickedType; // back to the user's pick, the type list_files reports
+  postStyle();
+});
+const postStyle = (extra) => {
+  const def = lookFor(previewType, resolveDiagramStyle(diagramChoice)), spec = diagramSpec(Object.assign({ type: previewType }, DIAGRAM_SAMPLES[previewType]));
+  const scene = DIAGRAM_TYPES[previewType].scene && DIAGRAM_TYPES[previewType].scene(spec);
+  // The sample is laid out here, by the code that draws the real thing; the window only paints it.
+  figma.ui.postMessage({ diagramStyle: Object.assign({ choice: diagramChoice, def, type: previewType, live: !!selectedDiagram(), scene: scene ? scene(spec, def, guessText) : null }, extra) });
+};
+async function styleAction(a) {
+  await choiceReady;
+  if (a.get) return postStyle({ presets: DIAGRAM_PRESETS, types: Object.keys(DIAGRAM_TYPES).map((id) => ({ id, name: DIAGRAM_TYPES[id].name })) });
+  if (a.type) {
+    if (DIAGRAM_TYPES[a.type]) {
+      previewType = pickedType = a.type;
+      register(); // the AI reads the choice in list_files
+    }
+    return postStyle();
+  }
+  if (a.fonts) {
+    const all = await figma.listAvailableFontsAsync();
+    return figma.ui.postMessage({ diagramFonts: Array.from(new Set(all.map((f) => f.fontName.family))) });
+  }
+  if (a.set) {
+    const next = cleanStyleChoice(a.set);
+    if (next.custom && next.custom.font) {
+      const all = await figma.listAvailableFontsAsync();
+      if (!all.some((f) => f.fontName.family === next.custom.font)) return postStyle({ error: "font" });
+    }
+    diagramChoice = next;
+    await figma.clientStorage.setAsync("diagramStyle", next).catch(() => {});
+    postStyle();
+    return liveApply();
+  }
+  if (a.apply) {
+    // The user's own click, so Read-only (which holds back the AI) does not apply.
+    const sel = [selectedDiagram()];
+    if (!sel[0]) {
+      return figma.notify(say("Select one diagram drawn by Figma MCP Console first.", "Hãy chọn một sơ đồ do Figma MCP Console vẽ."));
+    }
+    // The type shown in the tab is applied too, when the drawing can become it; else only the look.
+    const was = JSON.parse(sel[0].getPluginData("diagram")).type || "userflow", family = DIAGRAM_FAMILIES.find((f) => f.includes(was));
+    const turn = previewType !== was && family && family.includes(previewType);
+    await handlers.update_diagram({ node_id: sel[0].id, style_def: resolveDiagramStyle(diagramChoice), type: turn ? previewType : undefined });
+    const a = DIAGRAM_TYPES[was].name, b = DIAGRAM_TYPES[previewType].name;
+    figma.notify(turn ? say("Redrawn as " + b + " in this style.", "Đã vẽ lại thành " + b + " theo kiểu này.")
+      : previewType !== was ? say("Style applied. A " + a + " diagram cannot become " + b + ": they hold different things.", "Đã áp dụng kiểu. Sơ đồ " + a + " không đổi thành " + b + " được vì nội dung khác loại.")
+      : say("Diagram redrawn in this style.", "Đã vẽ lại sơ đồ theo kiểu này."));
+  }
+}
 const postPage = () => figma.ui.postMessage({ page: figma.currentPage.name });
 figma.on("currentpagechange", postPage);
+
+// Lines follow a box the user drags, while this window is open: Figma Design has no connectors.
+let rerouting = false, watched = null;
+const toReroute = new Set();
+async function onNodeChange(ev) {
+  for (const c of ev.nodeChanges) {
+    const f = c.type === "PROPERTY_CHANGE" && !c.node.removed && c.node.parent;
+    if (f && f.type === "FRAME" && c.properties.some((p) => ["x", "y", "width", "height", "relativeTransform"].includes(p)) && f.getPluginData("diagram")) toReroute.add(f.id);
+  }
+  if (rerouting) return; // the loop below picks these up
+  rerouting = true;
+  while (toReroute.size) {
+    const id = toReroute.values().next().value;
+    toReroute.delete(id);
+    try {
+      const f = await figma.getNodeByIdAsync(id);
+      if (f && !f.removed) await rerouteDiagram(f);
+    } catch (e) {} // a layer went away meanwhile: the next drag redraws
+  }
+  rerouting = false;
+}
+const watchPage = () => {
+  if (watched) watched.off("nodechange", onNodeChange);
+  watched = figma.currentPage;
+  watched.on("nodechange", onNodeChange);
+};
+figma.on("currentpagechange", watchPage);
+watchPage();
 postPage();
 postSelection();
 
@@ -1968,12 +4222,27 @@ figma.ui.onmessage = async (msg) => {
   if (!msg) return;
   // The window measures its content after every render.
   if (msg.resize) {
-    figma.ui.resize(320, Math.max(60, Math.min(640, Math.round(msg.resize))));
+    figma.ui.resize(clampSize(msg.width || 320, 260, 1200), clampSize(msg.resize, 60, 1600));
+    return;
+  }
+  if (msg.winSize !== undefined) {
+    // Saved for this user on this computer; 0 = back to fitting the content.
+    const z = msg.winSize;
+    await figma.clientStorage.setAsync("winSize", z ? { w: clampSize(z.w, 260, 1200), h: clampSize(z.h, 60, 1600) } : null).catch(() => {});
     return;
   }
   if (msg.uiAction) {
     // A log row whose layer was deleted since: nothing to select.
     await uiAction(msg).catch(() => {});
+    return;
+  }
+  if (msg.setLang !== undefined) {
+    lang = msg.setLang === "vi" ? "vi" : "en";
+    await figma.clientStorage.setAsync("lang", lang).catch(() => {});
+    return;
+  }
+  if (msg.diagramStyle) {
+    await styleAction(msg.diagramStyle).catch((e) => figma.notify(String((e && e.message) || e), { error: true }));
     return;
   }
   if (msg.setTheme !== undefined) {
@@ -1994,7 +4263,8 @@ figma.ui.onmessage = async (msg) => {
     if (!h) throw new Error("unknown command: " + msg.command);
     if (readOnly && act.write) {
       act.blocked = true;
-      figma.notify("AI tried to edit this file (" + msg.command + ") and was blocked. Turn off Read-only in Figma MCP Console to allow edits.", { timeout: 8000 });
+      figma.notify(say("AI tried to edit this file (" + msg.command + ") and was blocked. Turn off Read-only in Figma MCP Console to allow edits.",
+        "AI định sửa file này (" + msg.command + ") và đã bị chặn. Tắt Chỉ đọc trong Figma MCP Console để cho phép."), { timeout: 8000 });
       throw new Error(msg.command + " was blocked: read-only mode is on in this file's Figma MCP Console window. " +
         "Tell the user; they can turn it off there if the edit is intended.");
     }

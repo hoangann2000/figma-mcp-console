@@ -11,6 +11,7 @@
 
 - 🖥️ **Figma → Code** — paste a link to a Figma frame, and the AI implements that exact screen in your codebase, exporting the design's icons and images into your project instead of inventing its own
 - 🎨 **Requirement → Figma** — paste a requirement, and the AI draws the screen in Figma, then screenshots its own work and fixes what's off
+- 🗺️ **Diagrams** — 11 kinds, from userflow and BPMN to ERD, sequence and C4 architecture, drawn to their standard notation as editable layers, from a spec, a list of steps or pasted Mermaid. [See the diagrams ↓](#-diagrams)
 - 🔁 **Token sync** — export Figma variables to CSS or design-tokens JSON (`export_tokens`), and import them back from your code (`import_tokens`), updating what changed instead of duplicating
 - ✅ **Design checks** — `audit_design` lists layers that are cut off or overflow, text that spills or is truncated, text below WCAG contrast, and tap targets that are too small
 - 🔍 **What changed in the design** — `diff_design` compares a frame with a checkpoint you save from the plugin window; `get_component_states` lists every state a screen's components define
@@ -205,11 +206,81 @@ cards, pricing with three plans, footer. Light theme, use auto-layout, then
 screenshot and fix anything off.
 ```
 
+**Requirement → diagram:**
+
+```text
+Draw the sign-up userflow from this spec in Figma: <paste spec>. Ask me about
+anything the spec does not say before drawing.
+```
+
 > 🎯 Asking the AI to **run `audit_design`, then screenshot and compare** at the end makes it check its own work instead of guessing.
 
 ### Updating
 
 When you update the server (`figma-mcp-console@<version>`), **re-import the plugin** from that release's `plugin.zip`: a hand-installed plugin cannot update itself. The plugin window says *Plugin outdated* or *Server outdated* when the two do not match. Release notes: [CHANGELOG.md](CHANGELOG.md).
+
+---
+
+## 🗺 Diagrams
+
+Ask for a diagram in plain words, or paste a spec or Mermaid: the AI asks what the source does not say, then `create_diagram` lays it out, routes every line at right angles around the boxes, and draws it as ordinary Figma layers you can edit. `update_diagram` changes it in place, keeping any wording you retyped on the canvas.
+
+<p>
+  <img src="assets/readme/bpmn.png" alt="BPMN: two pools with lanes, message flows, a timer and a message start event" width="100%">
+</p>
+<p>
+  <img src="assets/readme/sequence.png" alt="Sequence diagram with alt, opt and an async message" width="49%">
+  <img src="assets/readme/c4.png" alt="Architecture in the C4 model's colours" width="49%">
+</p>
+<p>
+  <img src="assets/readme/erd.png" alt="ERD with crow's feet" width="49%">
+  <img src="assets/readme/mindmap.png" alt="Mind map, one colour per branch" width="49%">
+</p>
+<p>
+  <img src="assets/readme/activity.png" alt="Activity diagram with swimlanes" width="100%">
+</p>
+
+| Type | Drawn as |
+|---|---|
+| **userflow** | Screens and decisions top to bottom (ISO 5807); Yes/No on every branch, the main answer straight on, ways back dashed |
+| **activity** | UML activity with swimlanes: start dot, end bullseye, decisions, hand-offs between lanes |
+| **bpmn** | BPMN 2.0: pools and lanes, typed tasks (user, service, send, receive), gateways, events with a trigger (message, timer, error, signal), message flows between pools |
+| **state** | UML state machine, left to right, the event on each transition |
+| **erd** | Tables with PK / FK; crow's feet, or UML multiplicities (`notation: "uml"`); non-identifying relations dashed |
+| **sequence** | Lifelines, activation bars, replies dashed, async messages with an open head, and `alt` / `opt` / `loop` / `par` frames |
+| **usecase** | Actors, the system boundary, «include» and «extend» |
+| **sitemap**, **mindmap** | A page tree (down, or right with `direction: "right"`); a mind map with one colour per branch |
+| **architecture** | Tiers of services, databases and outside systems, with a key; the C4 model's colours with `notation: "c4"` |
+| **screenflow** | The file's own screens as pictures, joined by what the user does; a line starts at the button whose prototype link leads on |
+
+**Paste Mermaid** — a `flowchart`, `sequenceDiagram`, `stateDiagram` or `erDiagram` is read as it is (the first word sets the type), and anything it cannot draw comes back as a warning instead of being dropped.
+
+**Warnings, not guesses** — the tool reports holes in the model itself: a decision with one answer, a step that leads nowhere, a table without a primary key, a gateway branch without a condition. The AI takes them back to you instead of inventing an answer.
+
+<img src="assets/readme/style-tab.png" alt="The plugin's Diagram style tab: type picker, preview, five looks, customise options" width="360" align="right">
+
+**The Diagram style tab** in the plugin window:
+
+- **Type picker** — the preview shows a sample of the type in the current look. When your request does not name a type, the AI draws this one.
+- **Five looks** — Clean, Mono, Pastel, Dark and High contrast. Every line and outline stands out from the background at 3 : 1 or more (WCAG 1.4.11).
+- **Customise** — font, text size, corners, line weight, spacing, a colour per lane, and the colours that carry meaning (main path, error, warning).
+- **Apply to selection** — redraws the selected diagram in the chosen look, or as the chosen type when the two hold the same things (userflow ↔ activity ↔ BPMN ↔ state, sitemap ↔ mind map).
+
+```text
+Draw the checkout as a BPMN diagram: the customer and the shop are separate
+pools, the warehouse is a lane in the shop. Ask me about anything unclear.
+```
+
+```text
+Here is our schema in Mermaid, draw it as an ERD in UML notation: <paste>
+```
+
+```text
+Draw a screen flow of the sign-in screens in the "Auth" section, following
+their prototype links.
+```
+
+<br clear="right">
 
 ---
 
@@ -266,7 +337,7 @@ Exports follow the file extension the AI picks (`.svg` for vector, `.png`/`.jpg`
 
 ## 🛠 Contributing
 
-Setup, how to add a tool, and the gotchas that cost time: **[CONTRIBUTING.md](CONTRIBUTING.md)**. Why the non-obvious parts work the way they do: **[docs/design-notes.md](docs/design-notes.md)**.
+Setup, how to add a tool, and the gotchas that cost time: **[CONTRIBUTING.md](CONTRIBUTING.md)**.
 
 ## 📄 License
 

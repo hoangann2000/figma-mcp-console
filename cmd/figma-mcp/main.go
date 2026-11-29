@@ -36,7 +36,12 @@ func main() {
 	log.SetPrefix("figma-mcp: ")
 
 	port := flag.Int("port", 0, "WebSocket bridge port (default $FIGMA_MCP_PORT, or 2000)")
+	styles := flag.Bool("styles", false, "print the diagram styles as JSON and exit (read by the desktop app)")
 	flag.Parse()
+	if *styles {
+		os.Stdout.Write(tools.StylesJSON())
+		return
+	}
 	if *port == 0 {
 		if env := os.Getenv("FIGMA_MCP_PORT"); env != "" {
 			fmt.Sscanf(env, "%d", port)

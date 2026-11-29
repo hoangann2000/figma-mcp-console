@@ -27,16 +27,17 @@ for (const c of [card, footer, price, gone, hidden]) c.parent = screen;
 for (const c of [title, icon]) c.parent = card;
 const nodes = { "1:1": screen, "1:6": price };
 global.__html__ = "";
+const onEvents = {};
 global.figma = {
-  mixed, fileKey: "K", root: { name: "F" }, currentPage: { selection: [], name: "Page" },
-  showUI() {}, on() {}, ui: { postMessage: (m) => posted.push(m), resize() {} },
+  mixed, fileKey: "K", root: { name: "F" }, currentPage: { selection: [], name: "Page", on() {}, off() {} },
+  showUI() {}, on: (ev, f) => (onEvents[ev] = f), ui: { postMessage: (m) => posted.push(m), resize() {} },
   notify: (m) => notes.push(m),
   clientStorage: { getAsync: async (k) => store[k], setAsync: async (k, v) => (store[k] = v) },
   getNodeByIdAsync: async (id) => nodes[id] || null,
   getStyleByIdAsync: async (id) => (id === "S1" ? { name: "Surface/White" } : null),
   variables: { getVariableByIdAsync: async (id) => (id === "V1" ? { name: "color/bg" } : null) },
 };
-eval(src + "\nglobalThis.__h = handlers; globalThis.__resolve = resolveRefs; globalThis.__ser = serialize;");
+eval(src + "\nglobalThis.__h = handlers; globalThis.__resolve = resolveRefs; globalThis.__ser = serialize; globalThis.__layout = layoutFlow; globalThis.__mermaid = parseMermaidFlow; globalThis.__presets = DIAGRAM_PRESETS; globalThis.__clean = cleanStyleChoice; globalThis.__style = resolveDiagramStyle; globalThis.__types = DIAGRAM_TYPES; globalThis.__samples = DIAGRAM_SAMPLES; globalThis.__guess = guessText; globalThis.__spec = diagramSpec; globalThis.__ends = erdEnds; globalThis.__route = routeBetween; globalThis.__reroute = rerouteDiagram; globalThis.__join = erdJoin; globalThis.__model = modelWarnings; globalThis.__lanes = sceneLanes; globalThis.__tree = sceneTree;");
 (async () => {
   const ctx = await __resolve(__ser(screen, 1, true, false));
   console.log(ctx.boundVariables, ctx.fillStyle, ctx.children.find((c) => c.name === "Price").segments);
@@ -397,6 +398,499 @@ eval(src + "\nglobalThis.__h = handlers; globalThis.__resolve = resolveRefs; glo
     assert.deepStrictEqual([copies, ro.issues.length], [3, 0], "no copies under Read-only; the estimate finds nothing here");
     assert.match(ro.textNotMeasured, /Read-only is on/);
     await figma.ui.onmessage({ setReadOnly: false });
+  }
+
+  // create_diagram: a login flow with a branch, a loop back and an edge that skips columns
+  {
+    const N = [["start", "start"], ["login"], ["ok", "decision"], ["err"], ["otp"], ["home"], ["end", "end"]];
+    const Ed = [["start", "login"], ["login", "ok", "Sign in"], ["ok", "otp", "Yes"], ["ok", "err", "No"], ["err", "login", "Retry"], ["otp", "home"], ["home", "end"], ["start", "home", "Signed in"], ["otp", "otp", "Resend"]];
+    const sized = N.map(([id, kind]) => ({ id, w: kind === "decision" ? 180 : 120, h: kind === "decision" ? 72 : 54, diamond: kind === "decision" }));
+    const lay = __layout(sized, Ed.map(([from, to, l]) => ({ from, to, labelW: l ? 50 : 0, labelH: l ? 16 : 0 })));
+    assert.deepStrictEqual(lay.edges.map((e) => e.kind), ["direct", "direct", "direct", "direct", "bottom", "direct", "direct", "top", "bottom"]);
+    const B = lay.boxes, hit = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+    for (let i = 0; i < B.length; i++) for (let j = i + 1; j < B.length; j++) assert.ok(!hit(B[i], B[j]), "boxes " + N[i][0] + " and " + N[j][0] + " overlap");
+    assert.ok(B[0].x < B[1].x && B[1].x < B[2].x && B[2].x < B[4].x, "the flow reads left to right");
+    // no line runs through a box: every segment stays outside every box it does not start or end at
+    lay.edges.forEach((e, k) => {
+      for (let p = 1; p < e.points.length; p++) {
+        const [x1, y1] = e.points[p - 1], [x2, y2] = e.points[p];
+        assert.ok(x1 === x2 || y1 === y2, "segments are level or upright");
+        const seg = { x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1) };
+        B.forEach((b, i) => {
+          if (N[i][0] === Ed[k][0] || N[i][0] === Ed[k][1]) return;
+          assert.ok(!hit({ x: seg.x - 1, y: seg.y - 1, w: seg.w + 2, h: seg.h + 2 }, b), "edge " + Ed[k].join(">") + " crosses box " + N[i][0]);
+        });
+      }
+      // it starts on its source's right side and ends on its target's left side
+      const s = B[N.findIndex((n) => n[0] === Ed[k][0])], t = B[N.findIndex((n) => n[0] === Ed[k][1])], last = e.points[e.points.length - 1];
+      assert.ok(e.points[0][0] <= s.x + s.w + 1 && e.points[0][0] >= s.x + s.w / 2, "edge " + Ed[k].join(">") + " leaves on the right");
+      assert.ok(last[0] >= t.x - 1 && last[0] <= t.x + t.w / 2, "edge " + Ed[k].join(">") + " enters on the left");
+    });
+    assert.ok(Math.min(...B.map((b) => b.x), ...lay.edges.flatMap((e) => e.points.map((p) => p[0]))) === 0, "the drawing starts at x 0");
+
+    // a bad diagram is refused before anything is drawn
+    let created = 0;
+    figma.createFrame = () => (created++, {});
+    await assert.rejects(__h.create_diagram({ nodes: [] }), /nodes is required/);
+    await assert.rejects(__h.create_diagram({ type: "pie", nodes: [{ id: "a", label: "A" }] }), /type "pie" is not known; use userflow, activity, bpmn/);
+    await assert.rejects(__h.create_diagram({ nodes: [{ id: "a", label: "A" }, { id: "a", label: "B" }] }), /used twice/);
+    await assert.rejects(__h.create_diagram({ nodes: [{ id: "a", label: "A", kind: "box" }] }), /kind "box"; in a userflow diagram use step, start, end, decision/);
+    await assert.rejects(__h.create_diagram({ nodes: [{ id: "a", label: "A" }], edges: [{ from: "a", to: "b" }] }), /"b", which is not a node id/);
+    assert.strictEqual(created, 0);
+
+    // drawing: every layer lands inside one frame, lines under boxes, and the frame remembers the flow
+    let seq = 0;
+    const made = {};
+    const layer = (type, extra) => (made["D:" + (seq + 1)] = Object.assign({ id: "D:" + ++seq, type, name: type, x: 0, y: 0, width: 100, height: 100, children: [], data: {},
+      remove() { this.parent.children.splice(this.parent.children.indexOf(this), 1); delete made[this.id]; },
+      getPluginData(k) { return this.data[k] || ""; },
+      appendChild(c) { c.parent = this; this.children.push(c); if (this.layoutMode && c.type === "TEXT") { this.width = Math.max(this.minWidth || 0, c.width + 40); this.height = Math.max(this.minHeight || 0, c.height + 24); } },
+      insertChild(i, c) { c.parent = this; this.children.splice(i, 0, c); },
+      resize(w, h) { this.width = w; this.height = h; },
+      setPluginData(k, v) { this.data[k] = v; },
+      async setVectorNetworkAsync(n) { this.network = n; } }, extra));
+    figma.getNodeByIdAsync = async (id) => made[id] || null;
+    figma.createFrame = () => layer("FRAME");
+    figma.createPolygon = () => layer("POLYGON");
+    figma.createEllipse = () => layer("ELLIPSE");
+    figma.createVector = () => layer("VECTOR");
+    figma.createText = () => layer("TEXT", { height: 20, set characters(v) { this.chars = v; this.width = v.length * 8; }, get characters() { return this.chars; } });
+    figma.loadFontAsync = async () => {};
+    const page = layer("PAGE", { selection: [] });
+    page.appendChild(Object.assign(layer("FRAME"), { x: 0, y: 50, width: 400, height: 300 }));
+    figma.currentPage = page;
+    let shown;
+    figma.viewport = { scrollAndZoomIntoView: (n) => (shown = n) };
+    const out = await __h.create_diagram({ title: "Login", direction: "right", nodes: N.map(([id, kind]) => ({ id, label: "Step " + id, kind })), edges: Ed.map(([from, to, label]) => ({ from, to, label })) });
+    const frame = page.children[1];
+    assert.strictEqual(out.id, frame.id);
+    assert.deepStrictEqual([frame.x, frame.y], [500, 50], "placed beside what is already on the page");
+    assert.strictEqual(shown[0], frame);
+    assert.deepStrictEqual(Object.keys(out.nodes), N.map((n) => n[0]));
+    const kinds = frame.children.map((c) => c.type);
+    assert.strictEqual(kinds.lastIndexOf("VECTOR"), Ed.length - 1, "all lines sit under the boxes and labels");
+    for (const c of frame.children) assert.ok(c.x >= 0 && c.y >= 0 && c.x + c.width <= frame.width + 1 && c.y <= frame.height, c.name + " is inside the frame");
+    const line = frame.children.find((c) => c.name === "ok → err").network;
+    assert.deepStrictEqual(line.vertices.map((v) => v.strokeCap).filter((c) => c !== "NONE"), ["ARROW_EQUILATERAL"], "one arrowhead");
+    assert.strictEqual(line.vertices[line.vertices.length - 1].strokeCap, "ARROW_EQUILATERAL", "and it is at the target");
+    // of a decision's two branches, the first listed goes straight on and the other turns off at a tip: down from it first
+    assert.strictEqual(line.vertices[0].x, line.vertices[1].x);
+    const ahead = frame.children.find((c) => c.name === "ok → otp").network.vertices;
+    assert.ok(ahead.every((v) => v.y === ahead[0].y), "the first branch runs straight on, its box level with the decision");
+    // the way back is dashed, the way forward is not
+    assert.deepStrictEqual(frame.children.find((c) => c.name === "err → login").dashPattern, [6, 4]);
+    assert.strictEqual(frame.children.find((c) => c.name === "login → ok").dashPattern, undefined);
+    assert.strictEqual(out.warnings, undefined, "a complete flow has no warnings");
+
+    // holes in the flow come back as warnings, and the diagram is still drawn
+    const holes = await __h.create_diagram({ nodes: [{ id: "a", label: "Cart" }, { id: "q", label: "Paid?", kind: "decision" }, { id: "b", label: "Receipt", tone: "main" }, { id: "x", label: "Orphan" }],
+      edges: [{ from: "a", to: "q" }, { from: "q", to: "b", label: "Yes" }] });
+    assert.deepStrictEqual(holes.warnings, [
+      'Decision "Paid?" has 1 way out; a question needs at least two answers',
+      '"Receipt" leads nowhere: where does the user go next, or is it an end?',
+      '"Orphan" leads nowhere: where does the user go next, or is it an end?',
+      '"Orphan" cannot be reached: no arrow points at it',
+      "No start: mark where the user enters the flow",
+      "No end: mark where the flow is finished",
+    ]);
+    await assert.rejects(__h.create_diagram({ nodes: [{ id: "a", label: "A", tone: "happy" }] }), /tone "happy"; use main, error, warning/);
+
+    // get_diagram: the stored flow, with wording the user retyped on the canvas
+    frame.children.find((c) => c.name === "Step err").children.find((c) => c.type === "TEXT").characters = "Wrong password";
+    const got = await __h.get_diagram({ node_id: frame.id });
+    assert.strictEqual(got.title, "Login");
+    assert.deepStrictEqual(got.nodes[3], { id: "err", label: "Wrong password", kind: "step" });
+    assert.deepStrictEqual(got.edges[4], { from: "err", to: "login", label: "Retry" });
+    await assert.rejects(__h.get_diagram({ node_id: page.children[0].id }), /is not a diagram drawn by create_diagram/);
+
+    // update_diagram: same frame, same place; only what changes is passed
+    frame.x = 900;
+    const before = frame.id;
+    const up = await __h.update_diagram({ node_id: frame.id, nodes: [{ id: "lock", label: "Locked", tone: "error" }, { id: "otp", tone: "main" }],
+      edges: [{ from: "otp", to: "lock", label: "3 wrong" }, { from: "lock", to: "end" }, { from: "otp", to: "home", label: "Right" }], remove_edges: [{ from: "otp", to: "otp" }] });
+    assert.deepStrictEqual([up.id, frame.x, page.children.length], [before, 900, 3], "redrawn in the frame it was in");
+    const now = await __h.get_diagram({ node_id: frame.id });
+    assert.strictEqual(now.nodes.length, N.length + 1);
+    assert.deepStrictEqual(now.nodes.find((n) => n.id === "otp"), { id: "otp", label: "Step otp", kind: "step", tone: "main" });
+    assert.strictEqual(now.nodes.find((n) => n.id === "err").label, "Wrong password", "the user's wording survives the redraw");
+    assert.ok(!now.edges.some((e) => e.from === "otp" && e.to === "otp"));
+    assert.deepStrictEqual(now.edges.find((e) => e.from === "otp" && e.to === "home"), { from: "otp", to: "home", label: "Right" });
+    assert.strictEqual(frame.children.filter((c) => c.type === "VECTOR").length, now.edges.length, "no layer of the old drawing is left behind");
+    // removing a step takes its arrows with it; a bad change leaves the drawing alone
+    const count = frame.children.length;
+    await assert.rejects(__h.update_diagram({ node_id: frame.id, remove_nodes: ["nope"] }), /"nope", which is not in this diagram/);
+    await assert.rejects(__h.update_diagram({ node_id: frame.id, edges: [{ from: "otp", to: "ghost" }] }), /"ghost", which is not a node id/);
+    assert.strictEqual(frame.children.length, count);
+    const cut = await __h.update_diagram({ node_id: frame.id, remove_nodes: ["lock"], nodes: [{ id: "otp", tone: "none" }], title: "Login v2" });
+    const after = await __h.get_diagram({ node_id: frame.id });
+    assert.ok(!after.edges.some((e) => e.from === "lock" || e.to === "lock"));
+    assert.deepStrictEqual([after.title, frame.name, after.nodes.find((n) => n.id === "otp").tone], ["Login v2", "Login v2", undefined]);
+    assert.strictEqual(cut.warnings, undefined);
+
+    // style: drawn with the colours the server hands over, and kept through an update until another is passed
+    const dark = { id: "dark", bg: "#17181C", line: "#9BA1AE", back: "#5E6370", label: "#C5C9D3", title: "#F2F3F5", pillStroke: "#33363F", lineWeight: 2, font: "Inter",
+      tones: { main: { fill: "#16263D", stroke: "#4C8DF6", text: "#EAF1FF" }, error: { fill: "#3A1A1A", stroke: "#F26D6D" }, warning: { fill: "#3A2E12", stroke: "#E5B341" } },
+      kinds: { start: { fill: "#F2F3F5", text: "#17181C", radius: 999 }, end: { fill: "#17181C", text: "#F2F3F5", stroke: "#F2F3F5", weight: 2, radius: 999 },
+        step: { fill: "#22242A", text: "#F2F3F5", stroke: "#4A4E59", weight: 1, radius: 10 }, decision: { fill: "#2B2620", text: "#F7E7C6", stroke: "#C9A24B", weight: 1, radius: 4 } } };
+    const hexOf = (n) => "#" + ["r", "g", "b"].map((k) => Math.round(n.fills[0].color[k] * 255).toString(16).padStart(2, "0")).join("").toUpperCase();
+    const styled = await __h.create_diagram({ style_def: dark, nodes: [{ id: "a", label: "A", kind: "start" }, { id: "b", label: "B", tone: "main" }, { id: "c", label: "C", kind: "end" }], edges: [{ from: "a", to: "b" }, { from: "b", to: "c" }] });
+    const sf = made[styled.id];
+    assert.deepStrictEqual([hexOf(sf), hexOf(sf.children.find((c) => c.name === "B")), sf.children.find((c) => c.type === "VECTOR").strokeWeight], ["#17181C", "#16263D", 2]);
+    await __h.update_diagram({ node_id: styled.id, nodes: [{ id: "b", label: "B2" }] });
+    assert.strictEqual(hexOf(sf), "#17181C", "an update keeps the diagram's look");
+    assert.strictEqual((await __h.get_diagram({ node_id: styled.id })).nodes[1].label, "B2");
+    await __h.update_diagram({ node_id: styled.id, style_def: Object.assign({}, dark, { id: "x", bg: "#FFFFFF" }) });
+    assert.strictEqual(hexOf(sf), "#FFFFFF");
+
+    // style tab: the plugin's presets are the server's, so a named style and a picked one look the same
+    assert.deepStrictEqual(__presets, JSON.parse(require("fs").readFileSync(require("path").join(__dirname, "../internal/tools/styles.json"), "utf8")));
+    // a choice from the window is cut down to what the tab offers
+    assert.deepStrictEqual(__clean({ preset: "neon", custom: { size: "xl", line: "bold", font: " Roboto ", colors: { error: "red", main: "#00aa00" }, x: 1 } }),
+      { custom: { line: "bold", font: "Roboto", colors: { main: "#00AA00" } } });
+    const look = __style({ preset: "dark", custom: { size: "l", spacing: "tight", corner: "square", line: "bold", colors: { error: "#FF0000", normal: "#000000" } } });
+    assert.deepStrictEqual([look.id, look.bg, look.scale, look.gap, look.kinds.step.radius, look.lineWeight, look.tones.error.stroke, look.kinds.step.text, look.custom],
+      ["dark", "#0D1117", 1.15, 0.75, 2, 2.5, "#FF0000", "#FFFFFF", true]);
+    assert.strictEqual(__presets[3].def.kinds.step.radius, 8, "resolving a choice leaves the preset alone");
+    // spacing reaches the layout: tighter gaps, narrower drawing
+    const two = [{ id: "a", w: 100, h: 40 }, { id: "b", w: 100, h: 40 }], link = [{ from: "a", to: "b", labelW: 0, labelH: 0 }];
+    assert.ok(__layout(two, link, 0.75).width < __layout(two, link).width && __layout(two, link).width < __layout(two, link, 1.35).width);
+
+    // the window picks a look: saved on this computer, used for new diagrams, and applied to a selected one on request
+    const flow = { nodes: [{ id: "a", label: "A", kind: "start" }, { id: "b", label: "B" }], edges: [{ from: "a", to: "b" }] };
+    const lastStyle = () => posted.filter((m) => m.diagramStyle).pop().diagramStyle;
+    await figma.ui.onmessage({ diagramStyle: { get: true } });
+    assert.deepStrictEqual([lastStyle().presets.length, lastStyle().def.id, lastStyle().choice], [5, "clean", {}]);
+    figma.listAvailableFontsAsync = async () => ["Regular", "Medium", "SemiBold"].map((style) => ({ fontName: { family: "Noto Sans JP", style } }))
+      .concat(["Regular", "Medium", "Semi Bold"].map((style) => ({ fontName: { family: "Inter", style } })));
+    await figma.ui.onmessage({ diagramStyle: { set: { preset: "dark", custom: { font: "Comic Nope" } } } });
+    assert.deepStrictEqual([lastStyle().error, store.diagramStyle], ["font", undefined], "a font Figma does not have is refused and nothing is saved");
+    await figma.ui.onmessage({ diagramStyle: { set: { preset: "dark", custom: { size: "l" } } } });
+    assert.deepStrictEqual(store.diagramStyle, { preset: "dark", custom: { size: "l" } });
+    const picked = made[(await __h.create_diagram(flow)).id];
+    assert.deepStrictEqual([hexOf(picked), picked.children.find((c) => c.name === "B").children[0].fontSize], ["#0D1117", 16], "a new diagram takes the picked look");
+    const named = made[(await __h.create_diagram(Object.assign({ style_def: __presets[1].def, style_fallback: __presets[2].def }, flow))).id];
+    assert.strictEqual(hexOf(named), "#FFFFFF", "a style the caller names wins over the picked one");
+    // apply: needs one diagram selected; works while Read-only is on, since it is the user's click
+    const n0 = notes.length;
+    await figma.ui.onmessage({ setReadOnly: true });
+    figma.currentPage.selection = [];
+    await figma.ui.onmessage({ diagramStyle: { apply: true } });
+    assert.match(notes[n0], /Select one diagram/);
+    figma.currentPage.selection = [named];
+    await figma.ui.onmessage({ setLang: "vi" });
+    await figma.ui.onmessage({ diagramStyle: { apply: true } });
+    assert.deepStrictEqual([hexOf(named), notes[n0 + 1], store.lang], ["#0D1117", "Đã vẽ lại sơ đồ theo kiểu này.", "vi"]);
+    await figma.ui.onmessage({ setLang: "en" });
+    await figma.ui.onmessage({ setReadOnly: false });
+    // selecting a diagram shows its type; deselecting goes back to the type the user picked
+    await figma.ui.onmessage({ diagramStyle: { type: "usecase" } });
+    onEvents.selectionchange();
+    assert.strictEqual(lastStyle().type, "userflow");
+    figma.currentPage.selection = [];
+    onEvents.selectionchange();
+    assert.strictEqual(lastStyle().type, "usecase", "deselecting restores the picked type");
+    await figma.ui.onmessage({ diagramStyle: { type: "activity" } });
+    const pickedOut = await __h.create_diagram(flow);
+    assert.strictEqual(JSON.parse(made[pickedOut.id].getPluginData("diagram")).type, "activity", "a request naming no type draws the picked one");
+    assert.strictEqual(posted.filter((m) => m.register).pop().register.diagram_type, "activity", "the picked type is reported for list_files");
+    const namedType = await __h.create_diagram(Object.assign({}, flow, { type: "userflow" }));
+    assert.strictEqual(JSON.parse(made[namedType.id].getPluginData("diagram")).type, "userflow", "a type the request names wins over the picked one");
+    assert.deepStrictEqual([pickedOut.x, pickedOut.y], [made[pickedOut.id].x, made[pickedOut.id].y], "the result says where the frame was placed");
+    await figma.ui.onmessage({ diagramStyle: { type: "userflow" } });
+    // nothing picked: the look saved by the desktop app is used
+    await figma.ui.onmessage({ diagramStyle: { set: {} } });
+    assert.strictEqual(hexOf(made[(await __h.create_diagram(Object.assign({ style_fallback: __presets[3].def }, flow))).id]), "#0D1117");
+    // Japanese labels get a Japanese font, in the weights that family has; a font the user fixed is kept
+    const fontsOf = (f) => f.children.filter((c) => c.type === "FRAME").map((c) => c.children[c.children.length - 1].fontName);
+    const jp = made[(await __h.create_diagram({ title: "ログイン", nodes: [{ id: "a", label: "ログイン" }] })).id];
+    assert.deepStrictEqual([fontsOf(jp)[0], jp.children.find((c) => c.type === "TEXT").fontName], [{ family: "Noto Sans JP", style: "Medium" }, { family: "Noto Sans JP", style: "SemiBold" }]);
+    await figma.ui.onmessage({ diagramStyle: { set: { custom: { font: "Inter" } } } });
+    assert.deepStrictEqual(fontsOf(made[(await __h.create_diagram({ nodes: [{ id: "a", label: "ログイン" }] })).id])[0], { family: "Inter", style: "Medium" });
+    await figma.ui.onmessage({ diagramStyle: { set: {} } });
+
+    // mermaid: boxes, questions, ends, labelled arrows in both spellings, chains; the unreadable is reported
+    const mm = __mermaid(`flowchart TD
+      %% login
+      A([Open app]) --> B[Sign in]
+      B -->|Submit| C{Valid?}
+      C -- Yes --> D["Home"]:::main
+      C -.->|No| E[Error<br/>message] --> B
+      D --> F([Done]); B --> G
+      classDef main fill:#fff
+      class E error
+      E ~~~ what`);
+    assert.deepStrictEqual(mm.nodes, [
+      { id: "A", label: "Open app", kind: "start" }, { id: "B", label: "Sign in", kind: "step" }, { id: "C", label: "Valid?", kind: "decision" },
+      { id: "D", label: "Home", kind: "step", tone: "main" }, { id: "E", label: "Error message", kind: "step", tone: "error" },
+      { id: "F", label: "Done", kind: "end" }, { id: "G", label: "G", kind: "step" }]);
+    assert.deepStrictEqual(mm.edges, [{ from: "A", to: "B" }, { from: "B", to: "C", label: "Submit" }, { from: "C", to: "D", label: "Yes" },
+      { from: "C", to: "E", label: "No" }, { from: "E", to: "B" }, { from: "D", to: "F" }, { from: "B", to: "G" }]);
+    assert.deepStrictEqual(mm.notes, ["Mermaid line 10 was not understood and is not in the drawing: E ~~~ what"]);
+    const drawn = await __h.create_diagram({ title: "From Mermaid", mermaid: "graph LR\n  a([Start]) --> b{Ok?}\n  b -->|yes| c([End])\n  b -->|no| a" });
+    assert.deepStrictEqual(Object.keys(drawn.nodes), ["a", "b", "c"]);
+    assert.strictEqual(drawn.warnings, undefined);
+    await assert.rejects(__h.create_diagram({ mermaid: "graph LR\n a-->b", nodes: [{ id: "a", label: "A" }] }), /either mermaid or nodes and edges/);
+    const saved = JSON.parse(frame.data.diagram);
+    assert.deepStrictEqual(saved.edges[4], { from: "err", to: "login", label: "Retry", node: frame.children.find((c) => c.name === "err → login").id, labelNode: frame.children.find((c) => c.name === "Retry").id });
+    assert.strictEqual(saved.nodes[2].kind, "decision");
+  }
+
+  // The dragged window size is saved within limits.
+  await figma.ui.onmessage({ winSize: { w: 5000, h: 10 } });
+  assert.deepStrictEqual(store.winSize, { w: 1200, h: 60 });
+
+  // Every other diagram type: laid out in numbers, then painted.
+  const SAMPLES = Object.assign({}, __samples);
+  delete SAMPLES.userflow;
+  {
+    const m = __guess;
+    assert.deepStrictEqual(Object.keys(SAMPLES).concat("userflow").sort(), Object.keys(__types).sort()); // a sample for every type
+    for (const type in SAMPLES) {
+      const spec = __spec(Object.assign({ type }, SAMPLES[type])), scene = __types[type].scene(spec);
+      const sc = scene(spec, __presets[0].def, m);
+      assert.ok(sc.w > 0 && sc.h > 0 && sc.items.length >= spec.nodes.length, type);
+      for (const it of sc.items) {
+        const nums = it.pts ? it.pts.flat() : [it.x, it.y, it.w, it.h];
+        assert.ok(nums.every((v) => Number.isFinite(v) && v >= -0.5), type + ": " + JSON.stringify(it)); // nothing off the frame
+        if (!it.pts) assert.ok(it.x + it.w <= sc.w + 1 && it.y + it.h <= sc.h + 1, type + ": " + JSON.stringify(it));
+      }
+      for (const n of spec.nodes) assert.ok(sc.items.some((it) => it.g === "n:" + n.id), type + ": node " + n.id + " is drawn");
+      assert.deepStrictEqual(sc.warnings, [], type);
+    }
+    // top to bottom: each arrow of the main path goes down, boxes keep their own sizes and do not overlap
+    {
+      const nodes = [["a", 120, 44], ["q", 160, 70, true], ["b", 200, 44], ["c", 96, 44], ["z", 96, 44]].map(([id, w, h, diamond]) => ({ id, w, h, diamond }));
+      const edges = [["a", "q"], ["q", "b", 30], ["q", "c", 30], ["b", "z"], ["c", "z"], ["c", "a", 40]].map(([from, to, lw]) => ({ from, to, labelW: lw || 0, labelH: lw ? 18 : 0 }));
+      const down = __layout(nodes, edges, 1, true), right = __layout(nodes, edges, 1);
+      const B = down.boxes, y = (id) => B[nodes.findIndex((n) => n.id === id)].y;
+      assert.ok(y("a") < y("q") && y("q") < y("b") && y("b") < y("z") && y("b") === y("c"));
+      assert.deepStrictEqual(B.map((b) => [b.w, b.h]), nodes.map((n) => [n.w, n.h]));
+      for (let i = 0; i < B.length; i++) for (let j = i + 1; j < B.length; j++) assert.ok(B[i].x + B[i].w <= B[j].x || B[j].x + B[j].w <= B[i].x || B[i].y + B[i].h <= B[j].y || B[j].y + B[j].h <= B[i].y, "boxes " + i + " and " + j + " overlap");
+      const first = down.edges[0].points;
+      assert.ok(first[first.length - 1][1] > first[0][1] && down.edges[5].kind === "bottom"); // forward goes down; the way back is still told apart
+      assert.ok(down.height > down.width && right.width > right.height);
+    }
+    // a flow runs down unless asked otherwise; Mermaid's own direction is kept; an old drawing stays as it was
+    assert.deepStrictEqual([__spec({ nodes: [{ id: "a", label: "A" }] }).direction, __spec({ mermaid: "flowchart LR\n a[A] --> b[B]" }).direction, __spec({ mermaid: "graph TD\n a[A] --> b[B]" }).direction], ["", "right", "down"]);
+    assert.throws(() => __spec({ direction: "up", nodes: [{ id: "a", label: "A" }] }), /use down or right/);
+    // an activity without lanes is a plain flow; with them it gets the lane layout
+    assert.strictEqual(__types.activity.scene({ nodes: [{ id: "a", label: "A" }] }), null);
+    // what each type refuses
+    assert.throws(() => __spec({ type: "sitemap", nodes: [{ id: "a", label: "A" }, { id: "b", label: "B" }], edges: [] }), /exactly one root/);
+    assert.throws(() => __spec({ type: "mindmap", nodes: [{ id: "a", label: "A" }, { id: "b", label: "B" }, { id: "c", label: "C" }], edges: [{ from: "a", to: "c" }, { from: "b", to: "c" }] }), /two parents/);
+    assert.throws(() => __spec({ type: "erd", nodes: [{ id: "a", label: "A", kind: "step" }], edges: [] }), /erd diagram has no kinds, leave it out/);
+    assert.throws(() => __spec({ type: "state", mermaid: "a-->b" }), /starts with flowchart, not a state/);
+    assert.ok(__spec({ type: "state", nodes: [{ id: "s", kind: "start" }], edges: [] })); // a start dot needs no label
+
+    // painted for real: one frame, a group per node, the model kept on the frame for get and update
+    let seq = 0;
+    const made = {};
+    const layer = (type, extra) => (made["S:" + (seq + 1)] = Object.assign({ id: "S:" + ++seq, type, name: type, x: 0, y: 0, width: 100, height: 20, children: [], data: {},
+      remove() { if (this.parent) this.parent.children.splice(this.parent.children.indexOf(this), 1); delete made[this.id]; },
+      getPluginData(k) { return this.data[k] || ""; }, setPluginData(k, v) { this.data[k] = v; },
+      appendChild(c) { c.parent = this; this.children.push(c); }, insertChild(i, c) { c.parent = this; this.children.splice(i, 0, c); }, resize(w, h) { this.width = w; this.height = h; },
+      async setVectorNetworkAsync(n) { this.network = n; } }, extra));
+    figma.getNodeByIdAsync = async (id) => made[id] || null;
+    for (const t of ["Frame", "Polygon", "Vector", "Ellipse", "Rectangle"]) figma["create" + t] = () => layer(t.toUpperCase());
+    figma.createText = () => layer("TEXT");
+    figma.group = (parts, parent, index) => { const g = layer("GROUP"); parts.forEach((c) => { c.remove(); made[c.id] = c; g.appendChild(c); }); if (index === undefined) parent.appendChild(g); else parent.insertChild(index, g); return g; };
+    figma.loadFontAsync = async () => {};
+    figma.currentPage = layer("PAGE", { selection: [] });
+    figma.viewport = { scrollAndZoomIntoView() {} };
+    for (const type in SAMPLES) {
+      const out = await __h.create_diagram(Object.assign({ type }, SAMPLES[type]));
+      const frame = made[out.id], nodes = SAMPLES[type].nodes;
+      assert.strictEqual(out.diagram || "activity-flow", type === "activity" ? "activity" : type);
+      assert.deepStrictEqual(Object.keys(out.nodes).sort(), nodes.map((n) => n.id).sort(), type);
+      for (const id in out.nodes) assert.strictEqual(made[out.nodes[id]].parent, frame, type + ": " + id + " is one layer in the frame");
+      assert.ok(frame.width > 80 && frame.height > 80 && !frame.children.some((c) => c.type === "TEXT" && !c.characters), type);
+      const got = await __h.get_diagram({ node_id: out.id });
+      assert.deepStrictEqual([got.type, got.nodes.length, got.edges.length], [type, nodes.length, SAMPLES[type].edges.length]);
+    }
+    // update keeps the type and the rest of the model; a sequence takes a new message list whole
+    const seqOut = await __h.create_diagram(Object.assign({ type: "sequence" }, SAMPLES.sequence));
+    await __h.update_diagram({ node_id: seqOut.id, nodes: [{ id: "web", label: "Browser" }], edges: [{ from: "u", to: "web", label: "Open" }, { from: "u", to: "web", label: "Open again" }] });
+    const after = await __h.get_diagram({ node_id: seqOut.id });
+    assert.deepStrictEqual([after.type, after.nodes[1], after.edges.map((e) => e.label)], ["sequence", { id: "web", label: "Browser" }, ["Open", "Open again"]]);
+    // a drawing becomes another type of its family; kinds are translated, and other families are refused
+    const flowOut = await __h.create_diagram(Object.assign({ type: "bpmn" }, SAMPLES.bpmn));
+    await __h.update_diagram({ node_id: flowOut.id, type: "state" });
+    const asState = await __h.get_diagram({ node_id: flowOut.id });
+    assert.deepStrictEqual([asState.type, asState.nodes.map((n) => n.kind || "-").join(" "), asState.nodes[5].label], ["state", "start step - step step - step end", "?"]);
+    await __h.update_diagram({ node_id: flowOut.id, type: "userflow" });
+    assert.strictEqual((await __h.get_diagram({ node_id: flowOut.id })).type, "userflow");
+    await assert.rejects(__h.update_diagram({ node_id: flowOut.id, type: "erd" }), /a userflow diagram cannot be redrawn as erd.*It can become activity, bpmn, state/);
+    // a look picked in the tab while a diagram is selected is drawn on it at once; nothing selected, nothing redrawn
+    const liveOut = await __h.create_diagram(Object.assign({ type: "mindmap" }, SAMPLES.mindmap));
+    const lookOf = () => (JSON.parse(made[liveOut.id].data.diagram).style || {}).id;
+    await figma.ui.onmessage({ diagramStyle: { set: { preset: "pastel" } } });
+    const idle = lookOf();
+    figma.currentPage.selection = [made[liveOut.id]];
+    await figma.ui.onmessage({ diagramStyle: { set: { preset: "dark" } } });
+    assert.deepStrictEqual([idle === "pastel", lookOf(), posted[posted.length - 1].diagramStyle.live], [false, "dark", true]);
+    figma.currentPage.selection = [];
+    await figma.ui.onmessage({ diagramStyle: { set: {} } });
+    const erdOut = await __h.create_diagram(Object.assign({ type: "erd" }, SAMPLES.erd));
+    await __h.update_diagram({ node_id: erdOut.id, remove_nodes: ["product"], nodes: [{ id: "user", fields: [{ name: "id", type: "uuid", key: "pk" }] }] });
+    const erd = await __h.get_diagram({ node_id: erdOut.id });
+    assert.deepStrictEqual([erd.type, erd.nodes.map((n) => n.id), erd.nodes[0].label, erd.nodes[0].fields.length, erd.edges.length], ["erd", ["user", "order", "item"], "users", 1, 2]);
+
+    // ERD cardinality: each end of "a : b" becomes crow's feet; other words stay written
+    assert.deepStrictEqual(__ends("1 : N"), { from: "one", to: "many", rest: "" });
+    assert.deepStrictEqual(__ends("0..1 : 1..N (≤2)"), { from: "zeroOne", to: "oneMany", rest: "(≤2)" });
+    assert.deepStrictEqual([__ends("0..* : 1").from, __ends("has"), __ends("")], ["zeroMany", null, null]);
+    // a relation joins the key of one table to the column of the other that names it
+    assert.deepStrictEqual(__join({ label: "users", fields: [{ name: "id", key: "pk" }] }, { fields: [{ name: "id", key: "pk" }, { name: "user_id", key: "fk" }] }), { a: 0, b: 1 });
+    assert.deepStrictEqual(__join({ label: "categories", fields: [] }, { fields: [{ name: "parent_category_id", key: "fk" }] }), { a: -1, b: 0 });
+    // holes in the model come back as warnings, per type
+    const S0 = __samples;
+    assert.deepStrictEqual(["erd", "bpmn", "state", "usecase", "activity"].map((t) => __model(t, S0[t].nodes, S0[t].edges).length), [0, 0, 0, 0, 0], "the samples are sound");
+    const nokey = S0.erd.nodes.map((n) => Object.assign({}, n, { fields: n.fields.filter((f) => f.key !== "pk") }));
+    assert.match(__model("erd", nokey, [{ from: "user", to: "order", label: "has" }]).join("\n"), /"users" has no primary key[\s\S]*no cardinality/);
+    const par = S0.bpmn.nodes.map((n) => (n.id === "join" ? Object.assign({}, n, { kind: "parallel" }) : n));
+    assert.match(__model("bpmn", par, S0.bpmn.edges).join("\n"), /Parallel gateway "join" waits for branches of exclusive gateway "More than 3 days\?"/);
+    assert.match(__model("state", [{ id: "s", kind: "start" }, { id: "a", label: "A" }], [{ from: "s", to: "a" }]).join("\n"), /Nothing leaves state "A"/);
+    assert.match(__model("usecase", [{ id: "u", label: "Lone" }], []).join("\n"), /"Lone" has no actor/);
+    // a table nothing leads into stands in the column next to the one it joins, not in the first
+    const tbl = ["a", "b", "c", "p"].map((id) => ({ id, w: 100, h: 60 })), rel = [["a", "b"], ["b", "c"], ["p", "c"]].map(([from, to]) => ({ from, to }));
+    const pulled = __layout(tbl, rel, 1, false, true);
+    assert.deepStrictEqual([pulled.boxes[3].x, pulled.edges.map((e) => e.kind)], [pulled.boxes[1].x, ["direct", "direct", "direct"]]);
+    // a route leaves and enters through the facing sides; boxes level with each other get one straight line
+    assert.deepStrictEqual(__route([0, 0, 100, 50], [300, 10, 100, 50]), [[100, 30], [300, 30]]);
+    assert.deepStrictEqual(__route([0, 0, 100, 50], [300, 200, 100, 50]), [[100, 25], [200, 25], [200, 225], [300, 225]]);
+    assert.deepStrictEqual(__route([0, 300, 100, 50], [0, 0, 100, 50]), [[50, 300], [50, 50]]);
+    const crowOut = await __h.create_diagram(Object.assign({ type: "erd" }, SAMPLES.erd));
+    const crow = made[crowOut.id], kept = () => JSON.parse(crow.data.diagram).layers;
+    assert.ok(crow.children.some((c) => c.name === "Cardinality") && !crow.children.some((c) => c.characters === "1 : N"), "1 : N is drawn as crow's feet, not written");
+    // dragging a table redraws only the lines that meet it, and records where it now is
+    assert.strictEqual(await __reroute(crow), false, "nothing moved, nothing redrawn");
+    const before = kept(), userLayer = made[crowOut.nodes.user];
+    userLayer.x += 400;
+    assert.strictEqual(await __reroute(crow), true);
+    const after2 = kept();
+    assert.ok(before.edges[0].ids.every((id) => !made[id]) && after2.edges[0].ids.every((id) => made[id] && made[id].parent === crow), "the users → orders line is new");
+    assert.deepStrictEqual([after2.edges[1].ids, after2.boxes.user[0]], [before.edges[1].ids, before.boxes.user[0] + 400], "orders → order_items is untouched");
+    assert.strictEqual(await __reroute(crow), false);
+
+    // a diagram redrawn bigger pushes the one beside it along, keeping the gap; one above or far below stays put
+    const grow1 = await __h.create_diagram({ type: "erd", nodes: [{ id: "a", label: "a", fields: [{ name: "id", key: "pk" }] }], edges: [] });
+    const grow2 = await __h.create_diagram({ type: "erd", nodes: [{ id: "b", label: "b", fields: [{ name: "id", key: "pk" }] }], edges: [] });
+    const G1 = made[grow1.id], G2 = made[grow2.id], gap0 = G2.x - (G1.x + G1.width), far = Object.assign(figma.createFrame(), { x: G1.x, y: G1.y - 5000, width: 100, height: 100 });
+    figma.currentPage.appendChild(far);
+    const w0 = G1.width, x0 = G2.x;
+    await __h.update_diagram({ node_id: grow1.id, nodes: [{ id: "c", label: "a much longer table name", fields: [{ name: "id", key: "pk" }] }], edges: [{ from: "a", to: "c", label: "1 : N" }] });
+    assert.ok(G1.width > w0 && G2.x > x0 && G2.x - (G1.x + G1.width) === gap0 && far.y === G1.y - 5000, "the neighbour moved by as much as the diagram grew");
+
+    // wording retyped on the canvas is kept: a table's name in its group, a column, the title, a line's label
+    const texts = (n, out = []) => { if (n.type === "TEXT") out.push(n); (n.children || []).forEach((c) => texts(c, out)); return out; };
+    const retype = (from, to) => { const t = texts(crow).find((x) => x.name === from); assert.ok(t, from + " is drawn"); t.characters = to; };
+    retype("users", "accounts"); retype("email", "email_address"); retype("Shop data", "Shop schema");
+    const back = await __h.get_diagram({ node_id: crowOut.id });
+    assert.deepStrictEqual([back.title, back.nodes[0].label, back.nodes[0].fields[1].name, back.nodes[1].label], ["Shop schema", "accounts", "email_address", "orders"]);
+    await __h.update_diagram({ node_id: crowOut.id, nodes: [{ id: "product", label: "items_for_sale" }] });
+    const again = await __h.get_diagram({ node_id: crowOut.id });
+    assert.deepStrictEqual([again.title, again.nodes[0].label, again.nodes[3].label], ["Shop schema", "accounts", "items_for_sale"], "an update keeps what was retyped");
+
+    // Mermaid: the first word sets the type; each reader keeps what the type draws and reports the rest
+    const mSeq = __spec({ mermaid: "sequenceDiagram\n  actor U as User\n  participant API\n  U->>+API: POST /login\n  alt bad password\n  API-->>-U: 401\n  end\n  Note right of U: hi" });
+    assert.deepStrictEqual([mSeq.type, mSeq.nodes, mSeq.edges], ["sequence", [{ id: "U", label: "User", kind: "actor" }, { id: "API", label: "API" }],
+      [{ from: "U", to: "API", label: "POST /login" }, { from: "API", to: "U", label: "401", kind: "reply" }]]);
+    assert.match(mSeq.notes.join("\n"), /line 8 is a note/);
+    assert.deepStrictEqual(mSeq.fragments, [{ kind: "alt", label: "bad password", first: 1, last: 1 }], "an alt block becomes a fragment round its messages");
+    // fragments: nested blocks with else cases; a fragment that half overlaps another, or points past the messages, is refused
+    const frag = __spec({ mermaid: "sequenceDiagram\n A->>B: 1\n alt ok\n B->>A: 2\n opt again\n A->>B: 3\n end\n else no\n B-->>A: 4\n end\n loop\n end" });
+    assert.deepStrictEqual(frag.fragments, [{ kind: "alt", label: "ok", first: 1, last: 3, else: [{ at: 3, label: "no" }] }, { kind: "opt", label: "again", first: 2, last: 2 }]);
+    assert.match(frag.notes.join("\n"), /loop block at Mermaid line 11 holds no message/);
+    const msgs = [{ from: "a", to: "b" }, { from: "b", to: "a" }, { from: "a", to: "b" }], who = [{ id: "a", label: "A" }, { id: "b", label: "B" }];
+    assert.throws(() => __spec({ type: "sequence", nodes: who, edges: msgs, fragments: [{ kind: "alt", first: 0, last: 1 }, { kind: "opt", first: 1, last: 2 }] }), /overlap/);
+    assert.throws(() => __spec({ type: "sequence", nodes: who, edges: msgs, fragments: [{ kind: "loop", first: 0, last: 3 }] }), /message indexes, 0 to 2/);
+    assert.throws(() => __spec({ type: "sequence", nodes: who, edges: msgs, fragments: [{ kind: "alt", first: 0, last: 2, else: [{ at: 0 }] }] }), /an else starts at a message inside/);
+    assert.throws(() => __spec({ type: "state", nodes: who, edges: [], fragments: [{ kind: "opt", first: 0, last: 0 }] }), /belong to a sequence diagram/);
+    const seqSc = __types.sequence.scene()(__spec(Object.assign({ type: "sequence" }, frag)), __style({ preset: "clean" }), __guess).items;
+    const box = (n) => seqSc.find((it) => it.t === "rect" && it.name === n);
+    const alt = box("alt [ok]"), opt = box("opt [again]");
+    assert.ok(alt && opt && opt.x > alt.x && opt.y > alt.y && opt.x + opt.w < alt.x + alt.w && opt.y + opt.h < alt.y + alt.h, "the opt frame sits inside the alt frame");
+    assert.ok(seqSc.some((it) => it.name === "Else" && it.dash) && seqSc.some((it) => it.text === "[no]"), "an else case is a dashed line with its guard");
+    const mSt = __spec({ mermaid: "stateDiagram-v2\n  direction LR\n  [*] --> New\n  state \"Paid in full\" as Paid\n  New --> Paid : pay\n  Paid --> [*]" });
+    assert.deepStrictEqual([mSt.type, mSt.direction, mSt.nodes.map((n) => n.kind || n.label), mSt.edges.map((e) => e.from + ">" + e.to + (e.label ? ":" + e.label : ""))],
+      ["state", "right", ["start", "New", "Paid in full", "end"], ["__start>New", "New>Paid:pay", "Paid>__end"]]);
+    const mEr = __spec({ mermaid: "erDiagram\n  CUSTOMER ||--o{ ORDER : places\n  ORDER {\n    uuid id PK\n    uuid customer_id FK \"who\"\n  }\n  ORDER }|..|{ ITEM : has" });
+    assert.deepStrictEqual([mEr.type, mEr.edges.map((e) => e.label), mEr.nodes.find((n) => n.id === "ORDER").fields], ["erd", ["1 : 0..N places", "1..N : 1..N has"],
+      [{ name: "id", type: "uuid", key: "pk" }, { name: "customer_id", type: "uuid", key: "fk" }]]);
+    assert.strictEqual(__spec({ type: "activity", mermaid: "flowchart LR\n A([Go]) --> B[Do] --> C([Stop])" }).type, "activity");
+    assert.throws(() => __spec({ type: "state", mermaid: "erDiagram\n A ||--|| B : x" }), /starts with erd, not a state/);
+    assert.throws(() => __spec({ mermaid: "pie\n \"a\": 1" }), /starts with pie/);
+
+    // BPMN: lanes sit in a pool, named after the diagram unless the nodes name one; an edge between pools is a message flow
+    const lay = (d) => __lanes(__spec(d), __style({ preset: "clean" }), __guess);
+    const onePool = lay(Object.assign({ type: "bpmn" }, SAMPLES.bpmn));
+    assert.ok(onePool.items.some((it) => it.name === "Pool Leave request") && onePool.items.some((it) => it.rot && it.text === "Leave request"), "one pool, its name upright");
+    const two = { type: "bpmn", title: "Order", nodes: [{ id: "s", kind: "start", pool: "Customer" }, { id: "o", kind: "send", label: "Order", pool: "Customer" }, { id: "e", kind: "end", pool: "Customer" },
+      { id: "r", kind: "start", pool: "Shop" }, { id: "p", kind: "user", label: "Pack", pool: "Shop" }, { id: "x", kind: "end", pool: "Shop" }],
+      edges: [{ from: "s", to: "o" }, { from: "o", to: "e" }, { from: "o", to: "r", label: "order" }, { from: "r", to: "p" }, { from: "p", to: "x" }] };
+    const twoSc = lay(two), msg = twoSc.items.filter((it) => it.name === "o → r");
+    assert.deepStrictEqual([twoSc.items.filter((it) => /^Pool /.test(it.name) && it.name !== "Pool name").map((it) => it.name), msg.length, msg[0].dash, twoSc.items.some((it) => it.name === "Message start"), twoSc.items.some((it) => it.name === "Message head")],
+      [["Pool Customer", "Pool Shop"], 1, true, true, true]);
+    assert.deepStrictEqual(__model("bpmn", two.nodes, two.edges), [], "a message flow is not a step of either pool's process");
+    assert.match(__model("bpmn", two.nodes.concat([{ id: "g", kind: "gateway", pool: "Shop" }]), two.edges.concat([{ from: "o", to: "g" }, { from: "g", to: "x" }])).join("\n"), /touches a gateway/);
+
+    // a mind map gives each branch its own colour, its lines too; a look without colour keeps them grey
+    const mm = (preset) => __tree(__spec(Object.assign({ type: "mindmap" }, SAMPLES.mindmap)), __style({ preset }), __guess).items;
+    const strokeOf = (items, label) => items.find((it) => it.t === "rect" && it.name === label).stroke;
+    const mmClean = mm("clean");
+    assert.deepStrictEqual([strokeOf(mmClean, "Marketing"), strokeOf(mmClean, "Landing page"), mmClean.find((it) => it.name === "a → a1").color, strokeOf(mmClean, "Engineering")], ["#0969DA", "#0969DA", "#0969DA", "#BC4C00"]);
+    assert.ok(new Set(["Marketing", "Engineering", "Support", "Legal"].map((l) => strokeOf(mm("mono"), l))).size === 1, "mono stays grey");
+
+    // a screen flow draws each screen as its picture, named after the frame unless a label is given; a missing one is drawn blank and said
+    made["9:1"] = { id: "9:1", name: "Login", width: 390, height: 1200, exportAsync: async (o) => [o.constraint.value] };
+    figma.createImage = (bytes) => ({ hash: "img" + bytes[0] });
+    const scrOut = await __h.create_diagram({ type: "screenflow", nodes: [{ id: "in", screen: "9:1" }, { id: "home", label: "Home", screen: "9:404" }], edges: [{ from: "in", to: "home", label: "Sign in" }] });
+    const pics = [];
+    const walk = (n) => { if (n.fills && n.fills[0] && n.fills[0].type === "IMAGE") pics.push(n); (n.children || []).forEach(walk); };
+    walk(made[scrOut.id]);
+    assert.deepStrictEqual([pics.length, pics[0].fills[0].imageHash, pics[0].height, pics[0].fills[0].imageTransform[1][1].toFixed(3)], [1, "img400", 440, (440 / (200 * 1200 / 390)).toFixed(3)], "one picture, exported at 2x, its top part when tall");
+    assert.ok(made[scrOut.id].children.some((c) => c.name === "Login"), "the frame's name is the label");
+    assert.match(scrOut.warnings.join("\n"), /Screen "9:404" of node "home" is not in this file/);
+    assert.ok(!JSON.parse(made[scrOut.id].getPluginData("diagram")).nodes.some((n) => n.thumb), "the picture is not stored in the model");
+
+    // a line from a screen starts at the button whose prototype link leads to the next screen, ringed on the picture
+    made["9:2"] = { id: "9:2", name: "Home", width: 390, height: 844, absoluteBoundingBox: { x: 500, y: 0, width: 390, height: 844 }, exportAsync: async () => [1] };
+    const btn = { absoluteBoundingBox: { x: 20, y: 600, width: 350, height: 48 }, reactions: [{ trigger: { type: "ON_CLICK" }, actions: [{ type: "NODE", destinationId: "9:2" }] }] };
+    Object.assign(made["9:1"], { absoluteBoundingBox: { x: 0, y: 0, width: 390, height: 1200 }, findAll: (f) => [btn, { reactions: [] }].filter(f) });
+    const hotOut = await __h.create_diagram({ type: "screenflow", nodes: [{ id: "a", screen: "9:1" }, { id: "b", screen: "9:2" }], edges: [{ from: "a", to: "b", label: "Sign in" }] });
+    const hotFrame = made[hotOut.id], ring = hotFrame.children.find((c) => c.name === "Hotspot");
+    assert.ok(ring, "the button is ringed");
+    const k = 200 / 390, line = hotFrame.children.find((c) => c.name === "a → b"), first = line.network.vertices[0];
+    assert.ok(Math.abs(ring.width - (350 * k + 4)) < 1 && Math.abs(line.x + first.x - ring.x - (350 * k + 2)) < 1.5, "the line leaves from the button's right edge");
+
+    // notations: UML writes multiplicities, C4 colours the architecture; an unknown one is refused
+    const notate = (notation, type, base) => __types[type].scene(__spec(Object.assign({ type, notation }, base)))(__spec(Object.assign({ type, notation }, base)), __style({ preset: "clean" }), __guess).items;
+    const uml = notate("uml", "erd", SAMPLES.erd);
+    assert.ok(uml.some((it) => it.text === "0..*") && uml.some((it) => it.text === "1..*") && !uml.some((it) => it.name === "Cardinality"), "UML: 0..* and 1..* written, no crow's feet");
+    const c4 = notate("c4", "architecture", SAMPLES.architecture);
+    assert.deepStrictEqual([c4.find((it) => it.name === "Postgres").fill, c4.find((it) => it.name === "Customer" && it.t === "rect").fill, c4.find((it) => it.name === "web → api").dash], ["#438DD5", "#08427B", true]);
+    assert.throws(() => __spec(Object.assign({ type: "erd", notation: "c4" }, SAMPLES.erd)), /notation "c4" is not known for erd; use crowsfoot, uml/);
+    assert.throws(() => __spec(Object.assign({ type: "state", notation: "uml" }, SAMPLES.state)), /only erd and architecture have notations/);
+
+    // standards: an async message has an open head, a non-identifying relation is dashed, an event shows its trigger
+    const asy = __spec({ mermaid: "sequenceDiagram\n A->>B: call\n A-)B: event\n B-->>A: answer" });
+    assert.deepStrictEqual(asy.edges.map((e) => e.kind), [undefined, "async", "reply"]);
+    const asyItems = __types.sequence.scene()(asy, __style({ preset: "clean" }), __guess).items;
+    assert.deepStrictEqual(["call", "event", "answer"].map((n) => asyItems.find((it) => it.name === n).arrow), [true, "open", "open"]);
+    const weak = __spec({ mermaid: "erDiagram\n A ||..o{ B : has" });
+    assert.deepStrictEqual([weak.edges[0].kind, __types.erd.scene()(weak, __style({ preset: "clean" }), __guess).items.find((it) => it.name === "A → B").dash], ["non-identifying", true]);
+    const trig = { type: "bpmn", nodes: [{ id: "s", kind: "start", trigger: "timer" }, { id: "e", kind: "end", trigger: "message" }], edges: [{ from: "s", to: "e" }] };
+    assert.ok(__lanes(__spec(trig), __style({ preset: "clean" }), __guess).items.filter((it) => it.name === "Trigger").length >= 4, "a clock and an envelope");
+    assert.throws(() => __spec(Object.assign({}, trig, { nodes: [{ id: "s", kind: "start" }, { id: "e", kind: "end", trigger: "timer" }] })), /cannot end with a timer/);
+    assert.throws(() => __spec(Object.assign({}, trig, { nodes: [{ id: "s", kind: "start", trigger: "error" }, { id: "e", kind: "end" }] })), /cannot start on an error/);
+    assert.throws(() => __spec({ type: "bpmn", nodes: [{ id: "t", label: "Do", trigger: "timer" }], edges: [] }), /only a bpmn start, event or end has one/);
+
+    // lanes in colour when the style says so; a sitemap grows right with direction right
+    const laned = __types.activity.scene(__spec(Object.assign({ type: "activity" }, SAMPLES.activity)))(__spec(Object.assign({ type: "activity" }, SAMPLES.activity)), __style({ preset: "clean", custom: { lanes: "colour" } }), __guess).items;
+    assert.ok(new Set(laned.filter((it) => it.name === "Lane name").map((it) => it.fill)).size === 3, "three lanes, three colours");
+    const right = __types.sitemap.scene()(__spec(Object.assign({ type: "sitemap", direction: "right" }, SAMPLES.sitemap)), __style({ preset: "clean" }), __guess).items;
+    const xOf = (l) => right.find((it) => it.t === "rect" && it.name === l).x;
+    assert.ok(xOf("Home") < xOf("Products") && xOf("Products") < xOf("List") && xOf("Products") === xOf("About"), "parents left, children right");
   }
 
   console.log("ALL OK");
