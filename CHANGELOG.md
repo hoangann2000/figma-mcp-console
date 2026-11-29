@@ -4,6 +4,236 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 `npm/package.json`.
 
+## [Unreleased]
+
+### Upgrading
+
+Re-import the Figma plugin: protocol 6 → 7.
+
+### Added
+
+- ERD: a cardinality label such as `1 : N` or `0..1 : 1..N` is drawn as
+  crow's feet at the two ends of the line; any further words stay written.
+- State and ERD diagrams: drag a box and the lines that meet it are redrawn to
+  follow, while the plugin window is open.
+- Plugin window: drag the bottom-right corner to resize it; double-click the corner to fit the content again. The size is remembered.
+- Diagram style tab, tidied: presets are one row of swatches, the customise
+  options are folded away until opened, the action stays at the bottom of
+  the tab, and the footer stays at the bottom of the window at any size.
+- Diagram style tab: a **Diagram type** picker. The preview shows a sample of
+  the chosen type in the current look, and **Apply to selection** redraws a
+  selected diagram as that type when the two hold the same things. **Apply
+  to selection** is greyed out until a diagram is selected on the canvas.
+- `list_files` reports `diagram_type`, the type picked in the Diagram style
+  tab, and `create_diagram` draws that type when the request does not name
+  one; a type the request names wins.
+- `update_diagram` takes `type` to redraw a diagram as another type that holds
+  the same things: userflow, activity, bpmn and state convert into each other,
+  as do sitemap and mindmap. **Apply to selection** in the style tab does the
+  same with the type shown there.
+- **Mermaid for more types**: `create_diagram` and `update_diagram` read a
+  pasted `sequenceDiagram`, `stateDiagram` and `erDiagram` as well as a
+  flowchart, and the first word sets the type. Participants and actors,
+  answers (`-->>`), `[*]` starts and ends, `state "…" as`, entity attributes
+  with `PK` / `FK`, and crow's-foot relations (`||--o{`) are drawn; what is
+  not drawn (notes, the states inside a composite one) comes back as a
+  warning.
+- **Notations**: `notation` on `create_diagram` and `update_diagram`. An ERD
+  can be drawn with crow's feet (the default) or in `uml` (the multiplicity
+  written at each end: `1`, `0..1`, `1..*`, `0..*`). An architecture diagram can be drawn in the C4 model's colours
+  (`c4`): people dark blue, the system's parts blue, outside systems grey,
+  white words, dashed relationships, and a matching key.
+- **BPMN event triggers**: `trigger` on a start, intermediate event or end
+  draws what sets it off inside its circle: an envelope (`message`), a clock
+  (`timer`), a lightning bolt (`error`) or a triangle (`signal`), filled on
+  an end, which throws. A timer cannot end a process, nor an error start one.
+- Sequence: `kind: "async"` (Mermaid `-)`) is a message the sender does not
+  wait on, drawn with an open arrowhead as UML draws it.
+- ERD: `kind: "non-identifying"` (Mermaid `..`) is drawn dashed, as ERwin and
+  MySQL Workbench draw a relation that is not part of the child's key.
+- Diagram style tab: **Lanes: By lane** gives each lane of an activity or
+  BPMN diagram a colour of its own, so whose step it is shows at a glance.
+- A sitemap grows to the right with `direction: "right"`: parents on the
+  left, children on the right.
+- Screen flow: a line to the next screen starts at the button whose
+  prototype link leads there, ringed on the picture.
+- **Screen flow** (`type: "screenflow"`): the file's own screens, drawn as
+  pictures left to right (a phone screen 200 wide, a wide one 280), joined by
+  what the user does to get from one to the next. Each node's `screen` is a frame id, and the frame's name is the label
+  unless one is given. A tall page shows its top part; a screen that cannot
+  be found is drawn blank and reported. `update_diagram` takes fresh pictures.
+- **Sequence fragments**: `fragments` puts a UML frame round a run of
+  messages, named by its operator (`alt` with `else` cases, `opt`, `loop`,
+  `par`, `break`, `critical`) and its guard. Fragments nest. Mermaid's `alt`,
+  `opt`, `loop`, `par`, `break` and `critical` blocks are read into them.
+  `update_diagram` takes `fragments` to replace them; `[]` removes them.
+- In lanes and tiers, an arrow that skips a column or a tier goes round the
+  boxes in between instead of across them: along the edge of a lane, under a
+  row, or through the nearest gap.
+- **BPMN pools**: lanes sit inside a pool, its name read upwards in a band
+  on the left. A node's `pool` names the party whose process it is; an edge
+  between two pools is drawn as a message flow, dashed from a small open
+  circle to an open arrowhead, across the space between them, and each
+  pool's own flow is checked on its own.
+- **Mind map branches in colour**: each branch from the middle has its own
+  colour, its lines and boxes too, at 3 : 1 or more against the background.
+  The mono look keeps them grey.
+- **Flows run top to bottom.** userflow and activity without lanes are
+  drawn downwards by default, so a chain of checks stays one column wide
+  instead of one very long row; `direction: "right"` gives the old
+  left-to-right drawing, which stays the default for erd and state. A Mermaid
+  flowchart keeps its own direction (`LR`, `TD`). `update_diagram` takes
+  `direction` too.
+- **`get_diagram_guide`**: what to find out, and what to ask the user instead
+  of inventing, before drawing each type. The first `create_diagram` of a
+  type in a session returns that guide instead of drawing.
+- **Ten more diagram types** for `create_diagram`, chosen with `type`:
+  `activity` (with lanes), `bpmn`, `state`, `erd`, `sequence`, `usecase`,
+  `sitemap`, `mindmap`, `architecture` and `screenflow`.
+  They take the same `nodes` and `edges` as a userflow, with a few more
+  fields per node (`group`, `note`, `fields`, `pool`, `screen`), are
+  drawn in the look chosen in the Diagram style tab, and work with
+  `get_diagram` and `update_diagram`. Each node is one group of layers.
+  Wording retyped on the canvas (a name, a column, a lane, a line's label,
+  the title) is read back by `get_diagram` and kept by `update_diagram`.
+- **`create_diagram`** draws a whole userflow in one call. The caller lists the
+  steps (`start`, `end`, `step`, `decision`) and the arrows between them, with
+  no positions, or passes a Mermaid flowchart (`mermaid`). The tool lays the
+  flow out left to right, routes the arrows at right angles through the gaps
+  between columns so none crosses a box, and draws it as ordinary editable
+  layers in one frame beside the page's content:
+  - a step can carry a `tone` (`main`, `error`, `warning`), shown by its
+    colour; an arrow into an error step takes the error colour;
+  - an arrow that goes back to an earlier step is found by the tool and drawn
+    dashed, around the bottom; one that skips columns goes over the top;
+  - the branches of a decision leave from the diamond's tips, and arrows to
+    the next column are drawn straight wherever the two boxes allow;
+  - the result carries `warnings` about the flow itself: a decision with one
+    way out or an unlabelled branch, a step that leads nowhere or cannot be
+    reached, no start, no end, and any Mermaid line that could not be read.
+- **`get_diagram`** returns the flow behind such a frame, including wording
+  the user retyped on the canvas.
+- **`update_diagram`** changes a drawn flow and redraws it in the same frame
+  and place: pass only the steps and arrows to add, change or remove. Wording
+  retyped on the canvas is kept; positions moved by hand are not.
+
+- **Diagram styles.** A diagram is drawn in one of five looks (`clean`,
+  `mono`, `pastel`, `dark`, `contrast`): the one the caller names in `style`,
+  else the one saved in `settings.json` in the user's config folder (the
+  desktop app writes it), else `clean`. A diagram keeps its look through
+  `update_diagram` until another is passed. `figma-mcp -styles` prints the
+  styles as JSON.
+- **Diagram style tab in the plugin window.** The window now has two tabs,
+  Connection (what it showed before) and Diagram style: pick one of the five
+  presets and, on top of it, the font, text size, corners, line weight,
+  spacing and the colour of each meaning (main path, error, warning,
+  decision, normal step), with a preview that follows. The choice is kept per
+  user on this computer and used for every new diagram unless the caller
+  names a `style`; "Apply to selected diagram" redraws a drawn one in it.
+  A style saved by the desktop app is now only the fallback when nothing is
+  picked here.
+- **Japanese labels.** A diagram whose labels contain kana or kanji is
+  written in a Japanese font Figma has (Noto Sans JP first) unless a font was
+  picked in the style tab; weights are matched to what the family offers.
+- **English / Vietnamese** switch in the window's footer, English by default,
+  kept per user. It changes the window and the notice Figma shows when
+  Read-only blocks the AI; errors returned to the AI stay English.
+- **For the desktop app.** The session that owns the bridge answers
+  `GET /status` on the bridge port (local programs only, as with `/peer`)
+  with the connected files and the number of sessions, and every diagram
+  drawn or changed is appended to `history.jsonl` in the user's config folder.
+
+- **ERD lines meet their columns.** A relation leaves the key of one table
+  and meets the column of the other that points back at it
+  (`users.id` → `orders.user_id`), also when a box is dragged; a table nothing
+  leads into stands next to the table it joins instead of in the first
+  column, so its line no longer goes over the top.
+- **Warnings for more types.** `create_diagram` and `update_diagram` report
+  holes in the model of activity, bpmn, state, erd and usecase diagrams too:
+  a table with no primary key, a relation with no cardinality, a gateway
+  branch with no condition, a parallel gateway waiting for branches of an
+  exclusive one (the process would stop there), a state nothing leaves, a
+  use case nobody starts.
+
+- **BPMN as the specification draws it**: line only, no colour of its own
+  (BPMN 2.0 prescribes none): a start event a thin circle, an intermediate
+  one a double circle, an end event a thick one, gateways a diamond with
+  their marker; colour only where the caller gives a tone. A task done by a
+  person is kind `user`, by software `service`, and one that sends or waits
+  for a message `send` or `receive`, each with its mark; a task's `note` is a
+  second line under its name. A line into another lane leaves or enters a
+  gateway by its top or bottom tip, and a gateway's question sits above it,
+  clear of the lines.
+- **Sequence diagrams show activation**: a participant is drawn busy from the
+  call it gets until its reply (a white bar, as UML has it), and messages
+  start and end at that bar.
+- **Each type keeps its standard shapes**, whatever look is picked: a
+  flowchart process is a rectangle (ISO 5807), a UML state or action a
+  rounded rectangle, a BPMN task rounded, an ERD table, a lifeline head and
+  a sitemap page near square. Corners picked in the style tab still win, and
+  the tab shows the type's own as the default.
+- **UML arrowheads**: state transitions, activity flows, replies and
+  «include» / «extend» end in an open arrowhead; flowchart and BPMN sequence
+  flows keep the filled one. Include and extend are written in guillemets.
+- Activity diagrams start at a filled dot and end at a bullseye, as UML
+  draws them: with lanes the name sits underneath, without lanes beside it on
+  the side no line uses, so lines meet the dot itself.
+- A line that skips columns to a box lower than where it starts goes under
+  the boxes instead of over them, so it no longer comes down through the
+  lines into the boxes above it (a state diagram's "cancel" crossed "ship").
+- A use case diagram's system box carries the system's name at its top
+  left; an architecture diagram has a key of the kinds of part it shows (C4
+  asks for one on every diagram).
+- **The five looks, reworked for accessibility**: Clean and Dark follow
+  GitHub Primer, Pastel Tailwind's 100 fills with 600 strokes, High contrast
+  black on white with Okabe–Ito accents (safe for colour-blind readers), Mono
+  greys only. Each uses colour for meaning alone (main path, error, warning)
+  with at most four hues; decisions and ordinary steps stay neutral; every
+  line and outline reaches 3 : 1 against the background.
+
+### Changed
+
+- **Lines are square and darker.** Every bend is a right angle (mind maps
+  keep their curves), lines are a darker grey in the clean, pastel and dark
+  looks, and the Yes / No on a line is written in the title colour.
+- **A decision's first branch goes straight on.** Of a decision's two
+  branches, the one listed first leaves from the far tip in a straight line
+  to a box set level with the decision, and the other turns off at a side
+  tip with a single bend, instead of both turning with a jog.
+- State diagrams run left to right by default.
+
+### Fixed
+
+- Architecture: a tier's name moves to the right when a line passes where it
+  stood, instead of being crossed.
+- The BPMN sample joined the two branches of an exclusive gateway with a
+  parallel one, which BPMN reads as waiting forever; it joins them with an
+  exclusive gateway now. The ERD sample's join table has a primary key.
+- Style tab preview: wrapped text breaks between words, not inside one.
+- A line's label is no longer hidden under a box drawn before it: each
+  box's layers are grouped where they were drawn, not on top. Two
+  «include» / «extend» lines around the same side of a use case diagram each
+  get their own lane instead of running on top of each other.
+- Pastel look: the start dot and end bullseye of state and activity
+  diagrams are drawn in the dark green of its start outline; its pale fill
+  left them nearly invisible.
+- A diagram that `update_diagram` redraws bigger pushes what stood beside it
+  to the right, and what stood under it down, by as much as it grew, instead
+  of covering it.
+- `create_diagram` with no `type` draws the type picked in the Diagram style
+  tab even through a server too old to report `diagram_type`, and its result
+  gives the frame's real position instead of `0, 0`.
+- Diagram colours: every line, outline and box edge in the five looks now
+  stands out from the background at 3 : 1 or more (WCAG 1.4.11); pastel
+  outlines and the dashed way-back line were the faintest. A decision is
+  drawn in neutral colours, so its diamond no longer looks like a warning
+  step; colour is left to meaning (main path, error, warning).
+- Diagram style tab: the userflow preview draws arrowheads and labels the
+  decision's branches Yes and No, as a real diagram does.
+- Diagram style tab: after a selected diagram is deselected, the tab shows the
+  diagram type you picked again, instead of keeping the deselected diagram's
+  type while `list_files` still reported your pick.
+
 ## [0.10.1] - 2026-11-22
 
 No plugin protocol change, but the plugin code changed: re-import it to get
