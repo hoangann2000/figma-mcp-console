@@ -1,0 +1,42 @@
+[
+  {"id": "clean", "name": "Clean", "def": {
+    "font": "Inter", "bg": "#FFFFFF", "line": "#59636E", "back": "#818B98", "label": "#59636E", "title": "#1F2328", "pillStroke": "#D1D9E0", "lineWeight": 1.5,
+    "tones": {"main": {"fill": "#DDF4FF", "stroke": "#0969DA"}, "error": {"fill": "#FFEBE9", "stroke": "#D1242F"}, "warning": {"fill": "#FFF8C5", "stroke": "#9A6700"}},
+    "kinds": {
+      "start": {"fill": "#1F2328", "text": "#FFFFFF", "radius": 999},
+      "end": {"fill": "#FFFFFF", "text": "#1F2328", "stroke": "#1F2328", "weight": 2, "radius": 999},
+      "step": {"fill": "#FFFFFF", "text": "#1F2328", "stroke": "#818B98", "weight": 1, "radius": 8},
+      "decision": {"fill": "#F6F8FA", "text": "#1F2328", "stroke": "#59636E", "weight": 1, "radius": 4}}}},
+  {"id": "mono", "name": "Mono", "def": {
+    "font": "Inter", "bg": "#FFFFFF", "line": "#3D3D3D", "back": "#6E6E6E", "label": "#6E6E6E", "title": "#111111", "pillStroke": "#D9D9D9", "lineWeight": 1.5,
+    "tones": {"main": {"fill": "#F2F2F2", "stroke": "#111111", "weight": 2}, "error": {"fill": "#D9D9D9", "stroke": "#111111"}, "warning": {"fill": "#F2F2F2", "stroke": "#6E6E6E"}},
+    "kinds": {
+      "start": {"fill": "#111111", "text": "#FFFFFF", "radius": 999},
+      "end": {"fill": "#FFFFFF", "text": "#111111", "stroke": "#111111", "weight": 2, "radius": 999},
+      "step": {"fill": "#FFFFFF", "text": "#111111", "stroke": "#3D3D3D", "weight": 1, "radius": 2},
+      "decision": {"fill": "#FFFFFF", "text": "#111111", "stroke": "#3D3D3D", "weight": 1, "radius": 0}}}},
+  {"id": "pastel", "name": "Pastel", "def": {
+    "font": "Inter", "bg": "#FFFDF8", "line": "#475569", "back": "#64748B", "label": "#475569", "title": "#0F172A", "pillStroke": "#E2E8F0", "lineWeight": 1.5,
+    "tones": {"main": {"fill": "#DBEAFE", "stroke": "#2563EB"}, "error": {"fill": "#FEE2E2", "stroke": "#DC2626"}, "warning": {"fill": "#FEF3C7", "stroke": "#B45309"}},
+    "kinds": {
+      "start": {"fill": "#DCFCE7", "text": "#14532D", "stroke": "#15803D", "weight": 1.5, "radius": 999},
+      "end": {"fill": "#DCFCE7", "text": "#14532D", "stroke": "#15803D", "weight": 2.5, "radius": 999},
+      "step": {"fill": "#FFFFFF", "text": "#0F172A", "stroke": "#64748B", "weight": 1, "radius": 12},
+      "decision": {"fill": "#F1F5F9", "text": "#0F172A", "stroke": "#475569", "weight": 1, "radius": 6}}}},
+  {"id": "dark", "name": "Dark", "def": {
+    "font": "Inter", "bg": "#0D1117", "line": "#9198A1", "back": "#656C76", "label": "#9198A1", "title": "#F0F6FC", "pillStroke": "#3D444D", "lineWeight": 1.5,
+    "tones": {"main": {"fill": "#12233D", "stroke": "#4493F8", "text": "#F0F6FC"}, "error": {"fill": "#2E1A1E", "stroke": "#F85149", "text": "#F0F6FC"}, "warning": {"fill": "#2B2317", "stroke": "#D29922", "text": "#F0F6FC"}},
+    "kinds": {
+      "start": {"fill": "#F0F6FC", "text": "#0D1117", "radius": 999},
+      "end": {"fill": "#0D1117", "text": "#F0F6FC", "stroke": "#F0F6FC", "weight": 2, "radius": 999},
+      "step": {"fill": "#151B23", "text": "#F0F6FC", "stroke": "#656C76", "weight": 1, "radius": 8},
+      "decision": {"fill": "#151B23", "text": "#F0F6FC", "stroke": "#9198A1", "weight": 1, "radius": 4}}}},
+  {"id": "contrast", "name": "High contrast", "def": {
+    "font": "Inter", "bg": "#FFFFFF", "line": "#000000", "back": "#4D4D4D", "label": "#000000", "title": "#000000", "pillStroke": "#000000", "lineWeight": 2,
+    "tones": {"main": {"fill": "#D6EAF5", "stroke": "#0072B2"}, "error": {"fill": "#FBE3D3", "stroke": "#D55E00"}, "warning": {"fill": "#F0E442", "stroke": "#000000"}},
+    "kinds": {
+      "start": {"fill": "#000000", "text": "#FFFFFF", "radius": 999},
+      "end": {"fill": "#FFFFFF", "text": "#000000", "stroke": "#000000", "weight": 3, "radius": 999},
+      "step": {"fill": "#FFFFFF", "text": "#000000", "stroke": "#000000", "weight": 2, "radius": 4},
+      "decision": {"fill": "#FFFFFF", "text": "#000000", "stroke": "#000000", "weight": 2, "radius": 2}}}}
+]

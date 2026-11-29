@@ -90,13 +90,109 @@
   .foot { display: flex; padding: 10px 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
   .foot { align-items: center; }
   .foot a { color: var(--muted); text-decoration: none; }
-  .foot .ib { margin: -6px 6px -6px auto; width: 24px; height: 24px; }
+  .foot .ib { margin: -6px 6px -6px 8px; width: 24px; height: 24px; }
   .foot .ib svg { width: 14px; height: 14px; }
   .foot a:hover { color: var(--fg); }
+  .min #grip { display: none; }
+  #grip { position: fixed; right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize; touch-action: none; color: var(--muted); }
+  /* Read-only sits in the footer so both tabs show it. */
+  .foot .sw { transform: scale(0.8); margin: -4px 3px -4px -4px; }
+  #ro-lab { font-weight: 600; color: var(--fg); margin-right: 8px; white-space: nowrap; }
+  #version { min-width: 0; overflow: hidden; white-space: nowrap; } /* gives way first in a narrow window */
+  #ro-lab.warn { color: var(--warn, #d97706); }
+  .lang { margin-left: auto; display: flex; background: var(--soft); border-radius: 7px; padding: 2px; gap: 1px; }
+  .lang button { border: 0; background: none; font: inherit; font-size: 11.5px; font-weight: 600; color: var(--muted); padding: 1px 7px; border-radius: 5px; cursor: pointer; }
+  .lang button[aria-pressed="true"] { background: var(--bg); color: var(--fg); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.15); }
+  .tabs { display: flex; gap: 2px; padding: 0 12px 10px; }
+  .tab { border: 0; background: none; font: inherit; font-size: 13px; font-weight: 500; color: var(--muted); padding: 6px 10px; border-radius: 8px; cursor: pointer; white-space: nowrap; }
+  .tab:hover { color: var(--fg); }
+  .tab[aria-selected="true"] { background: var(--soft); color: var(--fg); font-weight: 600; }
+  #head { padding-bottom: 8px; }
+  .pane > .sec { border-top: 1px solid var(--line); }
+  /* The window is a column: header, tabs, the open tab (which scrolls), footer.
+     So the footer stays at the bottom edge at any window size. While fit()
+     measures how tall the content wants to be, .measure lifts all of this. */
+  html:not(.measure), html:not(.measure) body, html:not(.measure) #app { height: 100%; }
+  html:not(.measure) #app, html:not(.measure) #body, html:not(.measure) #pane-main, html:not(.measure) #act-sec, html:not(.measure) #act-box { display: flex; flex-direction: column; }
+  html:not(.measure) #body, html:not(.measure) .pane, html:not(.measure) #act-sec, html:not(.measure) #act-box { flex: 1 1 auto; min-height: 0; }
+  html:not(.measure) .pane { overflow: auto; }
+  html:not(.measure) #pane-main > .sec:not(#act-sec), html:not(.measure) #head, html:not(.measure) .tabs, html:not(.measure) #notice, html:not(.measure) .foot, html:not(.measure) .more { flex: none; }
+  /* The log takes the room that is left instead of a height of its own. */
+  html:not(.measure) #activity { flex: 1 1 auto; min-height: 60px; max-height: none; }
+  .prev { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  .prev svg, .pre svg { display: block; width: 100%; height: auto; }
+  /* Presets: one row of small swatches; the preview above shows the look in full. */
+  .presets { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin-top: 10px; }
+  .pre { border: 0; padding: 0; background: none; font: inherit; font-size: 10.5px; color: var(--muted); cursor: pointer; min-width: 0; line-height: 1.25; }
+  .pre .sw2 { display: flex; align-items: center; justify-content: center; gap: 3px; height: 30px; border-radius: 8px; border: 1px solid var(--line); margin-bottom: 4px; }
+  .pre .sw2 i { width: 7px; height: 7px; border-radius: 50%; }
+  .pre .sw2 b { width: 20px; height: 11px; border-radius: 3px; border: 1.5px solid; box-sizing: border-box; }
+  .pre span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pre[aria-pressed="true"] { color: var(--fg); font-weight: 600; }
+  .pre[aria-pressed="true"] .sw2 { border-color: var(--fg); box-shadow: 0 0 0 1px var(--fg); }
+  /* Customise is folded away until asked for; a dot says something in it was changed. */
+  .fold { display: flex; align-items: center; gap: 7px; border: 0; background: none; font: inherit; color: var(--fg); padding: 0; cursor: pointer; }
+  .fold::before { content: ""; width: 5px; height: 5px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(-45deg); transition: transform 0.15s; margin-right: 2px; }
+  .fold[aria-expanded="true"]::before { transform: rotate(45deg); }
+  .mark { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+  #st-custom, #st-colsec { border-top: 0; padding-top: 0; }
+  /* The two actions stay at the bottom of the tab while the rest scrolls. */
+  .acts { position: sticky; bottom: 0; background: var(--bg); margin-top: auto; }
+  html:not(.measure) #pane-style { display: flex; flex-direction: column; }
+  html:not(.measure) #pane-style > .sec { flex: none; }
+  .kv { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 5px 0; }
+  .kv > span { font-size: 13px; }
+  .seg { display: flex; background: var(--soft); border-radius: 9px; padding: 3px; gap: 2px; width: 184px; flex: none; }
+  .seg button { flex: 1; border: 0; background: none; font: inherit; font-size: 12.5px; font-weight: 500; color: var(--muted); padding: 5px 2px; border-radius: 7px; cursor: pointer; white-space: nowrap; }
+  .seg button[aria-pressed="true"] { background: var(--bg); color: var(--fg); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.15); }
+  .dark .seg button[aria-pressed="true"], .dark .lang button[aria-pressed="true"] { background: #3d3d3d; }
+  .inp { width: 184px; flex: none; height: 32px; border: 1px solid var(--line); border-radius: 9px; padding: 0 10px; font: inherit; font-size: 13px; background: var(--bg); color: var(--fg); }
+  .sub { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  /* The type picker: a button like the other inputs, and a menu of our own
+     (a native select's list is drawn by the system and cannot be styled). */
+  .selw { position: relative; flex: none; }
+  .selw .inp { text-align: left; padding-right: 30px; cursor: pointer; }
+  .selw .inp:hover { border-color: var(--muted); }
+  .inp:focus-visible { border-color: var(--fg); box-shadow: 0 0 0 1px var(--fg); outline: 0; }
+  .selw::after { content: ""; position: absolute; right: 13px; top: 50%; width: 6px; height: 6px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: translateY(-70%) rotate(45deg); pointer-events: none; transition: transform 0.15s; }
+  .selw:has([aria-expanded="true"])::after { transform: translateY(-20%) rotate(225deg); }
+  .selw .inp { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .menu { position: fixed; z-index: 20; display: flex; flex-direction: column; gap: 5px; padding: 5px; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18), 0 2px 6px rgba(0, 0, 0, 0.08); }
+  .menu .inp { width: auto; flex: none; }
+  .menu .opts { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; overflow: auto; min-height: 0; }
+  .menu.one .opts { grid-template-columns: 1fr; }
+  .menu button { display: flex; align-items: center; gap: 8px; border: 0; background: none; font: inherit; font-size: 13px; color: var(--fg); text-align: left; padding: 7px 10px; border-radius: 8px; cursor: pointer; white-space: nowrap; min-width: 0; }
+  .menu button span { overflow: hidden; text-overflow: ellipsis; }
+  .menu button i { font-style: normal; color: var(--muted); font-size: 12px; margin-left: auto; }
+  .menu button::before { content: ""; width: 6px; height: 6px; border-radius: 50%; flex: none; }
+  .menu button:hover, .menu button:focus-visible { background: var(--soft); outline: 0; }
+  .menu button[aria-selected="true"] { font-weight: 600; }
+  .menu button[aria-selected="true"]::before { background: var(--fg); }
+  .menu .none { color: var(--muted); font-size: 12.5px; padding: 8px 10px; }
+  /* The preview card: the type picker and the live mark on a bar, the sample under it. */
+  .pbar { display: flex; align-items: center; justify-content: space-between; padding: 6px; border-bottom: 1px solid var(--line); background: var(--bg); }
+  /* The type reads as the card's title: plain bold text with an arrow, a soft patch on hover. */
+  .pbar .inp { width: auto; height: 26px; border: 0; border-radius: 7px; font-size: 13px; font-weight: 650; padding-left: 8px; padding-right: 24px; background: none; box-shadow: none; }
+  .pbar .inp:hover, .pbar .inp:focus-visible, .pbar .inp[aria-expanded="true"] { background: var(--soft); box-shadow: none; }
+  .pbar .selw::after { right: 9px; }
+  /* A fixed height: the sample scales inside it, so nothing below moves when the look or the type changes. */
+  #st-prev { height: 140px; }
+  #st-prev svg { width: 100%; height: 100%; }
+  .live { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 600; color: var(--muted); padding-right: 6px; }
+  .live::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
+  .acts { display: flex; gap: 8px; }
+  .acts .b { flex: 1; justify-content: center; padding-left: 6px; padding-right: 6px; white-space: nowrap; }
+  .cols { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+  .col { text-align: center; font-size: 10.5px; color: var(--muted); line-height: 1.25; cursor: pointer; }
+  .col input { display: block; width: 100%; height: 28px; border: 1px solid var(--line); border-radius: 7px; padding: 0; background: none; margin-bottom: 3px; cursor: pointer; }
+  .col input::-webkit-color-swatch-wrapper { padding: 2px; }
+  .col input::-webkit-color-swatch { border: 0; border-radius: 4px; }
 </style>
 
+<div id="grip" data-tt="resize"><svg viewBox="0 0 16 16"><path d="M14 6 6 14M14 10l-4 4" stroke="currentColor" fill="none"/></svg></div>
+<div class="menu" id="st-menu" hidden></div>
 <div id="app">
-  <div class="sec">
+  <div class="sec" id="head">
     <div class="hd">
       <div class="ttl"><b id="file">Figma file</b><span id="page"></span></div>
       <span class="st"><span id="dot" class="wait"></span><span id="status">Searching</span></span>
@@ -104,27 +200,55 @@
     </div>
   </div>
   <div id="body">
+    <div class="tabs" role="tablist">
+      <button class="tab" role="tab" data-tab="main" aria-selected="true" data-t="tabMain"></button>
+      <button class="tab" role="tab" data-tab="style" aria-selected="false" data-t="tabStyle"></button>
+    </div>
     <div class="sec" id="notice" hidden></div>
-    <div class="sec">
-      <div class="row">
-        <div class="t"><b>Read-only</b><span id="ro-note" class="warn" hidden>AI can change this file</span></div>
-        <button class="sw" id="readonly" role="switch" aria-checked="true" aria-label="Read-only" title="Refuse every AI command that would change this file"></button>
+    <div class="pane" id="pane-main">
+      <div class="sec" id="retry-sec" hidden><button class="b wide" id="retry" data-t="retry"></button></div>
+      <div class="sec" id="sel-sec" hidden>
+        <div class="h"><b data-t="selection"></b><i id="sel-count"></i><button class="r" id="copy-all" hidden data-t="copyAll"></button></div>
+        <div class="card" id="result"></div>
+        <div id="cp"></div>
+      </div>
+      <div class="sec" id="act-sec">
+        <div class="h flat" id="act-h"><b data-t="aiActivity"></b><button class="r" id="act-counts" data-tt="actTitle"></button></div>
+        <div id="act-box" hidden>
+          <div class="card" id="activity"></div>
+          <div class="more"><button class="b txt" id="act-clear" style="padding:0" data-t="clear"></button></div>
+        </div>
       </div>
     </div>
-    <div class="sec" id="retry-sec" hidden><button class="b wide" id="retry">Retry now</button></div>
-    <div class="sec" id="sel-sec" hidden>
-      <div class="h"><b>Selection</b><i id="sel-count"></i><button class="r" id="copy-all" hidden>Copy all</button></div>
-      <div class="card" id="result"></div>
-      <div id="cp"></div>
-    </div>
-    <div class="sec">
-      <div class="h flat" id="act-h"><b>AI activity</b><button class="r" id="act-counts" title="Show or hide what the AI did in this file"></button></div>
-      <div id="act-box" hidden>
-        <div class="card" id="activity"></div>
-        <div class="more"><button class="b txt" id="act-clear" style="padding:0">Clear log</button></div>
+    <div class="pane" id="pane-style" hidden>
+      <div class="sec">
+        <div class="prev">
+          <div class="pbar"><span class="selw"><button class="inp" id="st-type" aria-haspopup="listbox" aria-expanded="false" data-tt="dtype"></button></span><span class="live" id="st-live" hidden data-t="live" data-tt="liveTip"></span></div>
+          <div id="st-prev" data-tt="styleNote"></div>
+        </div>
+        <div class="presets" id="st-presets"></div>
+      </div>
+      <div class="sec">
+        <div class="h flat"><button class="fold" id="st-fold" aria-expanded="false"><b data-t="customise"></b><span class="mark" id="st-mark" hidden></span></button><button class="r" id="st-reset" data-t="reset" hidden></button></div>
+      </div>
+      <div class="sec" id="st-custom" hidden>
+        <div class="kv"><span data-t="font"></span><span class="selw"><button class="inp" id="st-font" aria-haspopup="listbox" aria-expanded="false" data-tt="fontHint"></button></span></div>
+        <div class="sub bad-text" id="st-font-note" hidden data-t="fontBad"></div>
+        <div class="kv"><span data-t="size"></span><div class="seg" data-k="size"><button data-v="s">S</button><button data-v="m">M</button><button data-v="l">L</button></div></div>
+        <div class="kv"><span data-t="corners"></span><div class="seg" data-k="corner"><button data-v="square" data-t="square"></button><button data-v="soft" data-t="soft"></button><button data-v="round" data-t="round"></button></div></div>
+        <div class="kv"><span data-t="lines"></span><div class="seg" data-k="line"><button data-v="thin" data-t="thin"></button><button data-v="medium" data-t="medium"></button><button data-v="bold" data-t="bold"></button></div></div>
+        <div class="kv"><span data-t="spacing"></span><div class="seg" data-k="spacing"><button data-v="tight" data-t="tight"></button><button data-v="normal" data-t="normal"></button><button data-v="airy" data-t="airy"></button></div></div>
+        <div class="kv"><span data-t="lanes"></span><div class="seg" data-k="lanes" data-tt="lanesTip"><button data-v="plain" data-t="lanePlain"></button><button data-v="colour" data-t="laneColour"></button></div></div>
+      </div>
+      <div class="sec" id="st-colsec" hidden>
+        <div class="h"><b data-t="colours"></b></div>
+        <div class="cols" id="st-colors"></div>
+      </div>
+      <div class="sec acts">
+        <button class="b pri" id="st-apply" data-t="apply" data-tt="applyNote"></button>
       </div>
     </div>
-    <div class="foot"><span id="version"></span><button class="ib" id="theme"></button><a href="https://github.com/hoangann2000/figma-mcp-console#readme" target="_blank">Help</a></div>
+    <div class="foot"><button class="sw" id="readonly" role="switch" aria-checked="true" data-tt="roTitle"></button><span id="ro-lab" data-t="readonly"></span><span id="version"></span><div class="lang" role="group" aria-label="Language"><button data-lang="en" aria-pressed="true">EN</button><button data-lang="vi" aria-pressed="false">VI</button></div><button class="ib" id="theme"></button><a href="https://github.com/hoangann2000/figma-mcp-console#readme" target="_blank" data-t="help"></a></div>
   </div>
 </div>
 
@@ -139,7 +263,7 @@
   // button also trigger an immediate attempt.
   const PORT = 2000,
     RETRY = 1000,
-    PROTOCOL = 6; // must match bridge.ProtocolVersion in the Go server
+    PROTOCOL = 7; // must match bridge.ProtocolVersion in the Go server
   const RELEASES = "https://github.com/hoangann2000/figma-mcp-console/releases/latest";
   const $ = (id) => document.getElementById(id);
   let ws = null; // open connection, null while disconnected
@@ -151,6 +275,81 @@
   let working = null; // write command running right now
   let blocked = null; // last command refused by Read-only, until dismissed
   let minimized = false;
+
+  // ---- language: English unless the user picks Vietnamese; kept like the theme ----
+  const TEXT = {
+    en: {
+      tabMain: "Connection", tabStyle: "Diagram style", fileFallback: "Figma file", waiting: "Waiting for your AI client",
+      connected: "Connected", searching: "Searching", outdated: "Outdated", editing: "Editing",
+      updPlugin: "Update the plugin", srvNewer: "The server{v} is newer than this plugin.", getPlugin: "Get the new plugin",
+      restartAI: "Restart your AI client", srvOlder: "The server{v} is older than this plugin.",
+      aiTried: "AI tried to edit this file", blockedMsg: "Blocked: {c}. Turn off Read-only if the edit is intended, then ask the AI again.",
+      allow: "Allow edits", dismiss: "Dismiss", expand: "Expand", minimize: "Minimize",
+      readonly: "Read-only", roNote: "AI can change this file", roTitle: "Refuse every AI command that would change this file", retry: "Retry now",
+      selection: "Selection", copyAll: "Copy all", copyLink: "Copy link", copySvg: "Copy SVG", copied: "Copied",
+      saveCp: "Save checkpoint", saving: "Saving…", whatChanged: "What changed?", comparing: "Comparing…",
+      cpSaveTitle: "Remember this frame as it is now. Saved on this computer; the file is not changed", cpDiffTitle: "What changed in this frame since the checkpoint",
+      saved: "Saved {d}", noCp: "No checkpoint yet", noChanges: " · no changes", added: "Added", removed: "Removed", changed: "Changed",
+      firstOf: "First {a} of {b} changes.", showLayer: "Show this layer",
+      aiActivity: "AI activity", actTitle: "Show or hide what the AI did in this file", nothing: "Nothing yet",
+      nRead: "{n} read", nEdit: "{n} edit", nBlocked: "{n} blocked", nFailed: "{n} failed", blockedBy: "Blocked by Read-only", edit: "Edit", clear: "Clear log",
+      help: "Help", resize: "Drag to resize, double-click to fit", toLight: "Switch to light", toDark: "Switch to dark",
+      styleNote: "New diagrams are drawn like this. Saved on this computer.", preset: "Preset", reset: "Reset options", customise: "Customise",
+      font: "Font", fontHint: "Labels with Japanese get a Japanese font unless you pick one here.", fontDefault: "default", search: "Search", noMatch: "Nothing found", fontBad: "Figma does not have this font.",
+      size: "Text size", corners: "Corners", lines: "Lines", spacing: "Spacing",
+      square: "Square", soft: "Soft", round: "Round", thin: "Thin", medium: "Medium", bold: "Bold", tight: "Tight", normal: "Normal", airy: "Airy",
+      lanes: "Lanes", lanePlain: "Plain", laneColour: "By lane", lanesTip: "Activity and BPMN: give each lane (who does it) a colour of its own",
+      colours: "Colours by meaning", cMain: "Main path", cError: "Error", cWarning: "Warning", cDecision: "Decision", cNormal: "Normal",
+      live: "Live", liveTip: "A diagram is selected: a preset or an option you change is applied to it right away.",
+      dtype: "Diagram type",
+      apply: "Apply to selection", applyNote: "Diagrams already drawn keep their look until you apply.", applyNone: "Select a diagram on the canvas to apply this look to it.",
+    },
+    vi: {
+      tabMain: "Kết nối", tabStyle: "Kiểu sơ đồ", fileFallback: "File Figma", waiting: "Đang chờ AI client",
+      connected: "Đã kết nối", searching: "Đang tìm", outdated: "Bản cũ", editing: "Đang sửa",
+      updPlugin: "Cập nhật plugin", srvNewer: "Server{v} mới hơn plugin này.", getPlugin: "Tải plugin mới",
+      restartAI: "Khởi động lại AI client", srvOlder: "Server{v} cũ hơn plugin này.",
+      aiTried: "AI định sửa file này", blockedMsg: "Đã chặn: {c}. Nếu muốn cho sửa, tắt Chỉ đọc rồi bảo AI làm lại.",
+      allow: "Cho phép sửa", dismiss: "Bỏ qua", expand: "Mở rộng", minimize: "Thu gọn",
+      readonly: "Chỉ đọc", roNote: "AI có thể sửa file này", roTitle: "Từ chối mọi lệnh của AI làm thay đổi file này", retry: "Thử lại",
+      selection: "Đang chọn", copyAll: "Chép tất cả", copyLink: "Chép link", copySvg: "Chép SVG", copied: "Đã chép",
+      saveCp: "Lưu mốc", saving: "Đang lưu…", whatChanged: "Đổi gì?", comparing: "Đang so…",
+      cpSaveTitle: "Ghi nhớ frame này như hiện tại. Lưu trên máy này; file không bị sửa", cpDiffTitle: "Frame này đổi gì so với mốc đã lưu",
+      saved: "Đã lưu {d}", noCp: "Chưa có mốc", noChanges: " · không đổi", added: "Thêm", removed: "Xoá", changed: "Đổi",
+      firstOf: "{a} thay đổi đầu trong {b}.", showLayer: "Hiện layer này",
+      aiActivity: "Hoạt động của AI", actTitle: "Hiện hoặc ẩn những gì AI đã làm trong file này", nothing: "Chưa có gì",
+      nRead: "{n} đọc", nEdit: "{n} sửa", nBlocked: "{n} bị chặn", nFailed: "{n} lỗi", blockedBy: "Bị Chỉ đọc chặn", edit: "Sửa", clear: "Xoá nhật ký",
+      help: "Trợ giúp", resize: "Kéo để đổi cỡ, bấm đúp để vừa nội dung", toLight: "Chuyển sang sáng", toDark: "Chuyển sang tối",
+      styleNote: "Sơ đồ mới sẽ vẽ như thế này. Lưu trên máy này.", preset: "Mẫu", reset: "Bỏ tuỳ chỉnh", customise: "Tuỳ chỉnh",
+      font: "Font", fontHint: "Nhãn có chữ Nhật sẽ dùng font tiếng Nhật, trừ khi bạn chọn font ở đây.", fontDefault: "mặc định", search: "Tìm", noMatch: "Không tìm thấy", fontBad: "Figma không có font này.",
+      size: "Cỡ chữ", corners: "Bo góc", lines: "Nét", spacing: "Độ thoáng",
+      square: "Vuông", soft: "Mềm", round: "Tròn", thin: "Mảnh", medium: "Vừa", bold: "Đậm", tight: "Gọn", normal: "Vừa", airy: "Thoáng",
+      lanes: "Lane", lanePlain: "Một màu", laneColour: "Theo lane", lanesTip: "Activity và BPMN: mỗi lane (người làm) một màu riêng",
+      colours: "Màu theo ý nghĩa", cMain: "Luồng chính", cError: "Lỗi", cWarning: "Cảnh báo", cDecision: "Quyết định", cNormal: "Thường",
+      live: "Trực tiếp", liveTip: "Đang chọn một sơ đồ: đổi mẫu hay tuỳ chỉnh là áp dụng ngay cho nó.",
+      dtype: "Loại sơ đồ",
+      apply: "Áp dụng cho sơ đồ chọn", applyNote: "Sơ đồ đã vẽ giữ kiểu cũ cho tới khi bạn áp dụng.", applyNone: "Chọn một sơ đồ trên canvas để áp dụng kiểu này.",
+    },
+  };
+  let lang = "en";
+  // t("saved", {d: "…"}) -> the text in the current language, {x} filled in.
+  function t(key, vars) {
+    let s = TEXT[lang][key] || TEXT.en[key] || key;
+    for (const k in vars || {}) s = s.replace("{" + k + "}", vars[k]);
+    return s;
+  }
+  // Redraws everything that carries words.
+  function applyLang() {
+    document.querySelectorAll("[data-t]").forEach((el) => (el.textContent = t(el.dataset.t)));
+    document.querySelectorAll("[data-tt]").forEach((el) => { el.title = t(el.dataset.tt); el.setAttribute("aria-label", el.title); });
+    document.querySelectorAll("[data-lang]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.lang === lang)));
+    drawSelection();
+    drawCheckpoint();
+    renderActivity();
+    drawStyle();
+    applyTheme();
+    paint();
+  }
 
   function esc(s) {
     return String(s)
@@ -172,12 +371,12 @@
   // Header, notice and visibility all follow from the state above.
   function paint() {
     const connected = !!ws;
-    $("file").textContent = reg ? reg.name : "Figma file";
-    $("page").textContent = !connected ? "Waiting for your AI client" : page;
-    let dot = "ok", word = "Connected";
-    if (!connected) { dot = "wait"; word = "Searching"; }
-    else if (behind) { dot = ""; word = "Outdated"; }
-    else if (working) { dot = "busy"; word = "Editing"; }
+    $("file").textContent = reg ? reg.name : t("fileFallback");
+    $("page").textContent = !connected ? t("waiting") : page;
+    let dot = "ok", word = t("connected");
+    if (!connected) { dot = "wait"; word = t("searching"); }
+    else if (behind) { dot = ""; word = t("outdated"); }
+    else if (working) { dot = "busy"; word = t("editing"); }
     $("dot").className = dot;
     $("status").textContent = word;
     // "dev" is a local build, not a version anyone can look up.
@@ -188,24 +387,23 @@
     // One notice at a time; a version mismatch outranks a blocked edit.
     const n = $("notice");
     let html = "";
+    const v = { v: version ? " (" + esc(version) + ")" : "" };
     if (connected && behind === "plugin") {
-      html = '<div class="msg bad"><b>Update the plugin</b><p>The server' + (version ? " (" + esc(version) + ")" : "") +
-        " is newer than this plugin.</p>" +
-        '<div class="a"><a class="b pri" href="' + RELEASES + '" target="_blank">Get the new plugin</a></div></div>';
+      html = '<div class="msg bad"><b>' + t("updPlugin") + "</b><p>" + t("srvNewer", v) + "</p>" +
+        '<div class="a"><a class="b pri" href="' + RELEASES + '" target="_blank">' + t("getPlugin") + "</a></div></div>";
     } else if (connected && behind === "server") {
-      html = '<div class="msg bad"><b>Restart your AI client</b><p style="margin:0">The server' + (version ? " (" + esc(version) + ")" : "") +
-        " is older than this plugin.</p></div>";
+      html = '<div class="msg bad"><b>' + t("restartAI") + '</b><p style="margin:0">' + t("srvOlder", v) + "</p></div>";
     } else if (blocked) {
-      html = '<div class="msg"><b>AI tried to edit this file</b><p>Blocked: <code>' + esc(blocked) +
-        "</code>. Turn off Read-only if the edit is intended, then ask the AI again.</p>" +
-        '<div class="a"><button class="b pri" data-act="allow">Allow edits</button><button class="b txt" data-act="dismiss">Dismiss</button></div></div>';
+      html = '<div class="msg"><b>' + t("aiTried") + "</b><p>" + t("blockedMsg", { c: "<code>" + esc(blocked) + "</code>" }) + "</p>" +
+        '<div class="a"><button class="b pri" data-act="allow">' + t("allow") + '</button><button class="b txt" data-act="dismiss">' + t("dismiss") + "</button></div></div>";
     }
     n.innerHTML = html;
     n.hidden = !html;
 
     $("body").hidden = minimized;
+    document.documentElement.classList.toggle("min", minimized);
     $("min").innerHTML = minimized ? ICON_DOWN : ICON_UP;
-    $("min").title = minimized ? "Expand" : "Minimize";
+    $("min").title = minimized ? t("expand") : t("minimize");
     $("min").setAttribute("aria-label", $("min").title);
     fit();
   }
@@ -290,7 +488,7 @@
 
   // Frames copy as a link block; every other element copies its exported SVG.
   function copyLabelFor(it) {
-    return it.type === "FRAME" ? "Copy link" : "Copy SVG";
+    return it.type === "FRAME" ? t("copyLink") : t("copySvg");
   }
 
   // Copyable text for one item. Frames use the requested link format:
@@ -352,10 +550,11 @@
   function shortDate(s) {
     const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}:\d{2})/.exec(s || "");
     if (!m) return s || "";
+    if (lang === "vi") return m[3] + "/" + m[2] + " " + m[4];
     return +m[3] + " " + ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][+m[2] - 1] + " " + m[4];
   }
 
-  const CP_KIND = { "+": ["add", "Added"], "-": ["del", "Removed"], "~": ["chg", "Changed"] };
+  const CP_KIND = { "+": ["add", "added"], "-": ["del", "removed"], "~": ["chg", "changed"] };
 
   function drawCheckpoint() {
     const box = $("cp");
@@ -364,25 +563,25 @@
       return fit();
     }
     let html =
-      '<div class="more"><button class="b" data-cp="save"' + (cp.busy ? " disabled" : "") + ' title="Remember this frame as it is now. Saved on this computer; the file is not changed">' +
-      (cp.busy === "save" ? "Saving…" : "Save checkpoint") + "</button>" +
+      '<div class="more"><button class="b" data-cp="save"' + (cp.busy ? " disabled" : "") + ' title="' + esc(t("cpSaveTitle")) + '">' +
+      (cp.busy === "save" ? t("saving") : t("saveCp")) + "</button>" +
       (cp.saved
-        ? '<button class="b" data-cp="diff"' + (cp.busy ? " disabled" : "") + ' title="What changed in this frame since the checkpoint">' +
-          (cp.busy === "diff" ? "Comparing…" : "What changed?") + "</button>"
+        ? '<button class="b" data-cp="diff"' + (cp.busy ? " disabled" : "") + ' title="' + esc(t("cpDiffTitle")) + '">' +
+          (cp.busy === "diff" ? t("comparing") : t("whatChanged")) + "</button>"
         : "") +
-      "<span>" + (cp.saved ? "Saved " + esc(shortDate(cp.saved)) : "No checkpoint yet") +
-      (cp.changes && !cp.changes.length && !cp.error ? " · no changes" : "") + "</span></div>";
+      "<span>" + (cp.saved ? t("saved", { d: esc(shortDate(cp.saved)) }) : t("noCp")) +
+      (cp.changes && !cp.changes.length && !cp.error ? t("noChanges") : "") + "</span></div>";
     if (cp.error) html += '<div class="more bad-text">' + esc(cp.error) + "</div>";
     else if (cp.changes) {
       html += cp.changes.length
         ? '<div class="card cp-list">' +
           cp.changes.map((c) => {
             const k = CP_KIND[c.kind] || ["", ""];
-            return '<div class="li" data-id="' + esc(c.id) + '" title="Show this layer"><div class="t"><b>' + esc(c.name) + "</b>" +
-              (c.detail ? "<span>" + esc(c.detail) + "</span>" : "") + '</div><span class="tag ' + k[0] + '">' + k[1] + "</span></div>";
+            return '<div class="li" data-id="' + esc(c.id) + '" title="' + esc(t("showLayer")) + '"><div class="t"><b>' + esc(c.name) + "</b>" +
+              (c.detail ? "<span>" + esc(c.detail) + "</span>" : "") + '</div><span class="tag ' + k[0] + '">' + (k[1] && t(k[1])) + "</span></div>";
           }).join("") +
           "</div>" +
-          (cp.total > cp.changes.length ? '<div class="more">First ' + cp.changes.length + " of " + cp.total + " changes.</div>" : "")
+          (cp.total > cp.changes.length ? '<div class="more">' + t("firstOf", { a: cp.changes.length, b: cp.total }) + "</div>" : "")
         : "";
     }
     box.innerHTML = html;
@@ -412,24 +611,32 @@
   }
 
   // Ask the main thread to size the window to its content.
-  const MAX_H = 640; // the window's height limit, same number as in code.js
+  const MAX_H = 640; // how tall the window grows by itself; the user can drag it taller
+  let size = null; // {w, h} once the user dragged the corner; null = fit the content
   function fit() {
     requestAnimationFrame(() => {
-      // Past the limit the whole window would scroll, a second scrollbar next
-      // to the log's own: the log gives up the excess instead.
-      const act = $("activity"), top = act.scrollTop;
-      act.style.maxHeight = "";
-      // Rounded up: half a pixel short is enough to show a scrollbar.
-      let h = Math.ceil($("app").getBoundingClientRect().bottom);
-      if (h > MAX_H && act.offsetHeight) {
-        const keep = Math.max(96, act.offsetHeight - (h - MAX_H));
-        h -= act.offsetHeight - keep;
-        act.style.maxHeight = keep + "px";
-      }
-      act.scrollTop = top;
-      parent.postMessage({ pluginMessage: { resize: h } }, "*");
+      // Let the content take its own height for a moment, read it, and put the column layout back.
+      const root = document.documentElement, kept = ["pane-main", "pane-style", "activity"].map((id) => [$(id), $(id).scrollTop]);
+      root.classList.add("measure");
+      const h = Math.ceil($("app").getBoundingClientRect().bottom); // rounded up: half a pixel short shows a scrollbar
+      root.classList.remove("measure");
+      kept.forEach(([el, top]) => (el.scrollTop = top));
+      // A dragged window keeps its size, except minimized: then only the header, at the dragged width.
+      const tall = size && !minimized;
+      parent.postMessage({ pluginMessage: { resize: tall ? size.h : Math.min(h, MAX_H), width: size ? size.w : 0 } }, "*");
     });
   }
+
+  // Figma gives plugin windows no resize handle: drag the corner, double-click it to fit again.
+  const grip = $("grip"), clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(v)));
+  grip.onpointerdown = (e) => {
+    grip.setPointerCapture(e.pointerId);
+    const dx = innerWidth - e.clientX, dy = innerHeight - e.clientY;
+    grip.onpointermove = (m) => { size = { w: clamp(m.clientX + dx, 260, 1200), h: clamp(m.clientY + dy, 120, 1600) }; fit(); };
+  };
+  grip.onpointerup = () => { grip.onpointermove = null; saveSize(); };
+  grip.ondblclick = () => { size = null; fit(); saveSize(); };
+  const saveSize = () => parent.postMessage({ pluginMessage: { winSize: size || 0 } }, "*");
 
   // navigator.clipboard is often unavailable in the plugin iframe, so use the
   // textarea + execCommand fallback which works reliably here.
@@ -451,7 +658,7 @@
   function copied(btn, text) {
     copyText(text);
     const old = btn.textContent;
-    btn.textContent = "Copied";
+    btn.textContent = t("copied");
     btn.classList.add("done");
     setTimeout(() => {
       btn.textContent = old;
@@ -482,23 +689,23 @@
 
   function renderActivity() {
     const parts = [];
-    if (counts.read) parts.push(counts.read + " read");
-    if (counts.write) parts.push(counts.write + " edit");
-    if (counts.blocked) parts.push(counts.blocked + " blocked");
-    if (counts.error) parts.push(counts.error + " failed");
+    if (counts.read) parts.push(t("nRead", { n: counts.read }));
+    if (counts.write) parts.push(t("nEdit", { n: counts.write }));
+    if (counts.blocked) parts.push(t("nBlocked", { n: counts.blocked }));
+    if (counts.error) parts.push(t("nFailed", { n: counts.error }));
     const total = counts.read + counts.write + counts.blocked + counts.error;
-    $("act-counts").textContent = total ? parts.join(" · ") + (actOpen ? " ⌄" : " ›") : "Nothing yet";
+    $("act-counts").textContent = total ? parts.join(" · ") + (actOpen ? " ⌄" : " ›") : t("nothing");
     $("act-counts").disabled = !total;
     $("act-box").hidden = !actOpen || !total;
     $("act-h").classList.toggle("flat", !actOpen || !total);
     $("activity").innerHTML = acts
       .map((a) => {
         const failed = !!a.error;
-        const sub = a.blocked ? "Blocked by Read-only" : failed ? a.error : a.name || "";
+        const sub = a.blocked ? t("blockedBy") : failed ? a.error : a.name || "";
         return '<div class="li' + (failed ? " err" : "") + '"' + (a.node && !failed ? ' data-id="' + esc(a.node) + '"' : "") +
           ' title="' + esc(a.error || a.command) + '"><div class="t"><b>' + esc(human(a.command)) + "</b>" +
           (sub ? "<span>" + esc(sub) + "</span>" : "") + "</div>" +
-          (a.write && !failed ? '<span class="tag">Edit</span>' : "") +
+          (a.write && !failed ? '<span class="tag">' + t("edit") + "</span>" : "") +
           '<span class="tm">' + a.time + "</span></div>";
       })
       .join("");
@@ -508,7 +715,8 @@
   // ---- Read-only switch: the main thread enforces it, this only asks ----
   function showReadOnly(on) {
     $("readonly").setAttribute("aria-checked", on ? "true" : "false");
-    $("ro-note").hidden = on; // the warning matters only while edits are allowed
+    $("ro-lab").className = on ? "" : "warn"; // the warning colour matters only while edits are allowed
+    $("ro-lab").title = on ? "" : t("roNote");
   }
   function setReadOnly(on) {
     showReadOnly(on);
@@ -554,7 +762,7 @@
     root.classList.toggle("dark", dark);
     const t = $("theme");
     t.innerHTML = dark ? ICON_SUN : ICON_MOON;
-    t.title = dark ? "Switch to light" : "Switch to dark";
+    t.title = dark ? TEXT[lang].toLight : TEXT[lang].toDark;
     t.setAttribute("aria-label", t.title);
     fit();
   }
@@ -572,6 +780,213 @@
   }).observe(root, { attributes: true, attributeFilter: ["class"] });
   applyTheme();
 
+  // ---- tabs ----
+  let tab = "main";
+  function showTab(name) {
+    tab = name;
+    document.querySelectorAll(".tab").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === tab)));
+    $("pane-main").hidden = tab !== "main";
+    $("pane-style").hidden = tab !== "style";
+    if (tab === "style" && !style.presets) { askStyle({ get: true }); askStyle({ fonts: true }); }
+    fit();
+  }
+  document.querySelector(".tabs").addEventListener("click", (e) => e.target.dataset.tab && showTab(e.target.dataset.tab));
+  document.querySelector(".lang").addEventListener("click", (e) => {
+    if (!e.target.dataset.lang || e.target.dataset.lang === lang) return;
+    lang = e.target.dataset.lang;
+    parent.postMessage({ pluginMessage: { setLang: lang } }, "*");
+    applyLang();
+  });
+
+  // ---- diagram style: the main thread keeps the choice and works out the look ----
+  let style = { choice: {}, def: null, presets: null, error: null };
+  const askStyle = (a) => parent.postMessage({ pluginMessage: { diagramStyle: a } }, "*");
+  const COLORS = [["main", "cMain"], ["error", "cError"], ["warning", "cWarning"], ["decision", "cDecision"], ["normal", "cNormal"]];
+  // The colour a meaning has right now, customised or the preset's.
+  const colorOf = (d, k) => (k === "decision" ? d.kinds.decision.stroke : k === "normal" ? d.kinds.step.fill : d.tones[k].stroke);
+
+  // A small sample flow in the given look: start, step, question, end, an error and the way back.
+  function sample(d, small) {
+    const w = (d.lineWeight || 1.5) * (small ? 0.7 : 1), r = Math.min(d.kinds.step.radius, 11), g = d.gap || 1, fs = 8.5 * (d.scale || 1);
+    const s = d.kinds.step, q = d.kinds.decision, a = d.kinds.start, z = d.kinds.end, er = d.tones.error, ok = d.tones.main;
+    const x1 = 10, x2 = x1 + 38 + 16 * g, x3 = x2 + 50 + 16 * g, x4 = x3 + 34 + 26 * g, W = x4 + 44, y = 30, y2 = y + 16 + 26 * g, H = y2 + 30;
+    // Arrowheads in user units: a marker sized by the stroke would swamp a sample this small.
+    const line = (pts, c, dash) => '<path d="' + pts + '" fill="none" stroke="' + c + '" stroke-width="' + w + '"' + (dash ? ' stroke-dasharray="4 3"' : "") + (small ? "" : ' marker-end="url(#arw-s)"') + "/>";
+    const txt = (x, yy, c, str) => (small ? "" : '<text x="' + x + '" y="' + (yy + fs * 0.35) + '" font-size="' + fs + '" fill="' + c + '" text-anchor="middle" font-family="' + esc(d.font) + ', Inter, sans-serif">' + str + "</text>");
+    const box = (x, yy, bw, bh, rr, k, extra) => '<rect x="' + x + '" y="' + (yy - bh / 2) + '" width="' + bw + '" height="' + bh + '" rx="' + rr + '" fill="' + k.fill + '"' +
+      (k.stroke ? ' stroke="' + k.stroke + '" stroke-width="' + (extra || k.weight || 1) + '"' : "") + "/>";
+    return '<svg viewBox="0 0 ' + W + " " + H + '" xmlns="http://www.w3.org/2000/svg"><rect width="' + W + '" height="' + H + '" fill="' + d.bg + '"/>' +
+      '<defs><marker id="arw-s" markerUnits="userSpaceOnUse" markerWidth="6" markerHeight="6" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 z" fill="context-stroke"/></marker></defs>' +
+      line("M" + (x1 + 38) + " " + y + "H" + x2, d.line) + line("M" + (x2 + 50) + " " + y + "H" + x3, d.line) + line("M" + (x3 + 34) + " " + y + "H" + x4, d.line) +
+      line("M" + (x3 + 17) + " " + (y + 15) + "V" + y2 + "H" + (x2 + 50), er.stroke) + line("M" + (x2 + 25) + " " + (y2 - 10) + "V" + (y + 11), d.back, true) +
+      box(x1, y, 38, 20, 10, a) + txt(x1 + 19, y, a.text, "Start") +
+      box(x2, y, 50, 22, r, Object.assign({}, s, ok.stroke ? { fill: ok.fill, stroke: ok.stroke } : null)) + txt(x2 + 25, y, ok.text || s.text, "Step") +
+      '<path d="M' + (x3 + 17) + " " + (y - 15) + "l17 15-17 15-17-15z\" fill=\"" + q.fill + '" stroke="' + q.stroke + '" stroke-width="' + (q.weight || 1) + '"/>' + txt(x3 + 17, y, q.text, "?") +
+      box(x4, y, 34, 20, 10, z) + txt(x4 + 17, y, z.text, "End") +
+      // Every branch of a decision is labelled, as the guide asks of a real diagram.
+      txt((x3 + 34 + x4) / 2, y - 7, d.label, "Yes") + txt(x3 + 17 + 10, (y + 15 + y2) / 2, d.label, "No") +
+      box(x2, y2, 50, 20, r, { fill: er.fill, stroke: er.stroke }) + txt(x2 + 25, y2, er.text || s.text, "Error") + "</svg>";
+  }
+
+  // Paints a sample the main thread laid out: boxes, ovals, diamonds, lines and texts with positions.
+  function sceneSvg(sc, d) {
+    const font = esc(d.font) + ", Inter, sans-serif";
+    let o = '<svg viewBox="-16 -16 ' + (sc.w + 32) + " " + (sc.h + 32) + '" xmlns="http://www.w3.org/2000/svg"><rect x="-16" y="-16" width="' + (sc.w + 32) + '" height="' + (sc.h + 32) + '" fill="' + d.bg + '"/>' +
+      '<defs><marker id="arw" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0,0 L9,4.5 L0,9 z" fill="context-stroke"/></marker>' +
+      '<marker id="arwo" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path d="M1,1 L9,5 L1,9" fill="none" stroke="context-stroke" stroke-width="1.3"/></marker></defs>';
+    for (const it of sc.items) {
+      const st = 'fill="' + (it.fill || "none") + '" stroke="' + (it.stroke || "none") + '" stroke-width="' + (it.weight || 1) + '"' + (it.dash ? ' stroke-dasharray="6 4"' : "");
+      if (it.t === "rect") o += '<rect x="' + it.x + '" y="' + it.y + '" width="' + it.w + '" height="' + it.h + '" rx="' + Math.min(it.radii ? it.radii[0] : it.radius || 0, it.h / 2, it.w / 2) + '" ' + st + "/>";
+      else if (it.t === "ellipse") o += '<ellipse cx="' + (it.x + it.w / 2) + '" cy="' + (it.y + it.h / 2) + '" rx="' + it.w / 2 + '" ry="' + it.h / 2 + '" ' + st + "/>";
+      else if (it.t === "diamond") o += '<polygon points="' + (it.x + it.w / 2) + "," + it.y + " " + (it.x + it.w) + "," + (it.y + it.h / 2) + " " + (it.x + it.w / 2) + "," + (it.y + it.h) + " " + it.x + "," + (it.y + it.h / 2) + '" ' + st + "/>";
+      else if (it.t === "line") {
+        const p = it.pts, dx = (p[1][0] - p[0][0]) / 2;
+        const path = it.curve ? "M" + p[0] + " C" + (p[0][0] + dx) + "," + p[0][1] + " " + (p[1][0] - dx) + "," + p[1][1] + " " + p[1] : "M" + p.map((q) => q.join(",")).join(" L");
+        o += '<path d="' + path + '" fill="none" stroke="' + it.color + '" stroke-width="' + it.weight + '"' + (it.dash ? ' stroke-dasharray="6 4"' : "") + (it.arrow ? ' marker-end="url(#' + (it.arrow === "open" ? "arwo" : "arw") + ')"' : "") + "/>";
+      } else {
+        // A wrapped text: break between words where a line would run past the width it was measured at.
+        const parts = [], fit = Math.max(1, Math.floor((it.w + 1) / (it.size * 0.54)));
+        for (const l of it.text.split("\n")) {
+          let cur = "";
+          for (const word of l.split(" ")) {
+            if (cur && (cur + " " + word).length > fit) { parts.push(cur); cur = word; }
+            else cur = cur ? cur + " " + word : word;
+          }
+          parts.push(cur);
+        }
+        if (it.rot) { // read upwards: one line turned about the middle of its box
+          const cx = it.x + it.h / 2, cy = it.y + it.w / 2;
+          o += '<text x="' + cx + '" y="' + (cy + it.size * 0.35) + '" font-size="' + it.size + '" fill="' + it.color + '" text-anchor="middle" font-family="' + font + '"' + (it.bold ? ' font-weight="600"' : "") + ' transform="rotate(-90 ' + cx + " " + cy + ')">' + esc(it.text) + "</text>";
+          continue;
+        }
+        const ax = it.align === "CENTER" ? it.x + it.w / 2 : it.align === "RIGHT" ? it.x + it.w : it.x, anchor = it.align === "CENTER" ? "middle" : it.align === "RIGHT" ? "end" : "start";
+        parts.forEach((l, i) => (o += '<text x="' + ax + '" y="' + (it.y + it.size * (1.02 + i * 1.35)) + '" font-size="' + it.size + '" fill="' + it.color + '" text-anchor="' + anchor + '" font-family="' + font + '"' + (it.bold ? ' font-weight="600"' : "") + ">" + esc(l) + "</text>"));
+      }
+    }
+    return o + "</svg>";
+  }
+
+  function drawStyle() {
+    if (!style.def) return;
+    const d = style.def, c = style.choice, u = c.custom || {};
+    $("st-prev").innerHTML = style.scene ? sceneSvg(style.scene, d) : sample(d);
+    $("st-live").hidden = !style.live;
+    // Apply works on a diagram selected on the canvas: without one there is nothing to apply to.
+    const apply = $("st-apply");
+    apply.disabled = !style.live;
+    apply.title = t(style.live ? "applyNote" : "applyNone");
+    apply.setAttribute("aria-label", t("apply") + ". " + apply.title);
+    $("st-type").textContent = ((style.types || []).find((x) => x.id === style.type) || { name: "" }).name;
+    $("st-presets").innerHTML = (style.presets || [])
+      .map((p) => {
+        const k = p.def.kinds, m = p.def.tones.main;
+        return '<button class="pre" data-preset="' + p.id + '" aria-pressed="' + (p.id === d.id) + '" title="' + esc(p.name) + '"><div class="sw2" style="background:' + p.def.bg + '">' +
+          '<i style="background:' + k.start.fill + '"></i><b style="background:' + m.fill + ";border-color:" + m.stroke + '"></b><i style="background:' + k.decision.stroke + '"></i></div><span>' + esc(p.name) + "</span></button>";
+      })
+      .join("");
+    const changed = Object.keys(u).length > 0;
+    $("st-mark").hidden = !changed; // the dot is for options changed inside the fold
+    $("st-reset").hidden = !changed;
+    // Nothing picked: the option nearest to what the preset itself draws with is shown as chosen.
+    const nearest = (v, opts) => Object.keys(opts).reduce((a, b) => (Math.abs(opts[b] - v) < Math.abs(opts[a] - v) ? b : a));
+    const implied = { lanes: "plain", size: "m", spacing: "normal", corner: nearest(d.kinds.step.radius, { square: 2, soft: 10, round: 18 }), line: nearest(d.lineWeight || 1.5, { thin: 1, medium: 1.5, bold: 2.5 }) };
+    document.querySelectorAll("#st-custom .seg").forEach((seg) => {
+      const now = u[seg.dataset.k] || implied[seg.dataset.k];
+      seg.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.v === now)));
+    });
+    $("st-font").textContent = d.font; // the font in use, the preset's own unless one was picked
+    $("st-font-note").hidden = style.error !== "font";
+    $("st-colors").innerHTML = COLORS
+      .map(([k, label]) => '<label class="col"><input type="color" data-color="' + k + '" value="' + colorOf(d, k).slice(0, 7) + '">' + t(label) + "</label>")
+      .join("");
+    $("st-reset").hidden = !c.preset && !c.custom;
+    fit();
+  }
+  // One value changed: send the whole choice; the answer redraws the tab.
+  function setCustom(key, value) {
+    const custom = Object.assign({}, style.choice.custom);
+    if (value === undefined) delete custom[key];
+    else custom[key] = value;
+    askStyle({ set: { preset: style.choice.preset, custom } });
+  }
+  $("st-presets").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-preset]");
+    if (b) askStyle({ set: { preset: b.dataset.preset, custom: style.choice.custom } });
+  });
+  $("st-custom").addEventListener("click", (e) => {
+    const b = e.target.closest(".seg button");
+    // Clicking the value in use goes back to the preset's own.
+    if (b) setCustom(b.parentNode.dataset.k, b.getAttribute("aria-pressed") === "true" ? undefined : b.dataset.v);
+  });
+  $("st-colors").addEventListener("change", (e) => {
+    const k = e.target.dataset.color;
+    if (k) setCustom("colors", Object.assign({}, (style.choice.custom || {}).colors, { [k]: e.target.value }));
+  });
+  $("st-reset").onclick = () => askStyle({ set: { preset: style.choice.preset } }); // the options in this fold only; the preset stays
+  $("st-fold").onclick = () => {
+    const open = $("st-fold").getAttribute("aria-expanded") !== "true";
+    $("st-fold").setAttribute("aria-expanded", String(open));
+    $("st-custom").hidden = $("st-colsec").hidden = !open;
+    fit();
+  };
+  $("st-apply").onclick = () => askStyle({ apply: true });
+  // One menu of our own for both pickers (a native select's list cannot be styled). It opens under
+  // its button, as wide as the tab and as tall as the window leaves room for.
+  // items: [{id, name, hint}]; search adds a filter box and makes it one column.
+  const menu = $("st-menu");
+  let menuFor = null, menuShown = [], menuPick = null;
+  const closeMenu = () => {
+    if (menuFor) menuFor.setAttribute("aria-expanded", "false");
+    menu.hidden = true;
+    menuFor = null;
+  };
+  function openMenu(btn, items, current, pick, search) {
+    if (menuFor === btn) return closeMenu();
+    closeMenu();
+    const list = (q) => {
+      menuShown = items.filter((x) => !q || x.name.toLowerCase().includes(q)).slice(0, 300); // shortcut: a longer list is cut; type to narrow it
+      return menuShown.map((x, i) => '<button role="option" data-i="' + i + '" aria-selected="' + (x.id === current) + '"><span>' + esc(x.name) + "</span>" + (x.hint ? "<i>" + esc(x.hint) + "</i>" : "") + "</button>").join("") ||
+        '<div class="none">' + esc(t("noMatch")) + "</div>";
+    };
+    menu.className = "menu" + (search ? " one" : "");
+    menu.innerHTML = (search ? '<input class="inp" placeholder="' + esc(t("search")) + '" spellcheck="false" autocomplete="off">' : "") + '<div class="opts" role="listbox">' + list("") + "</div>";
+    const r = btn.getBoundingClientRect(), below = innerHeight - r.bottom - 12, up = below < 180 && r.top > below; // little room under the button: open over it
+    Object.assign(menu.style, { left: "16px", right: "16px", top: up ? "" : r.bottom + 4 + "px", bottom: up ? innerHeight - r.top + 4 + "px" : "", maxHeight: Math.max(100, up ? r.top - 12 : below) + "px" });
+    menu.hidden = false;
+    menuFor = btn;
+    menuPick = pick;
+    btn.setAttribute("aria-expanded", "true");
+    const box = menu.querySelector("input"), on = menu.querySelector('[aria-selected="true"]');
+    if (box) box.oninput = () => (menu.lastChild.innerHTML = list(box.value.trim().toLowerCase()));
+    if (on) on.scrollIntoView({ block: "nearest" });
+    (box || on || menu.querySelector("button") || menu).focus();
+  }
+  menu.onclick = (e) => {
+    const b = e.target.closest("[data-i]"), btn = menuFor, pick = menuPick;
+    if (!b) return;
+    const x = menuShown[b.dataset.i];
+    closeMenu();
+    btn.focus();
+    pick(x.id);
+  };
+  menu.onkeydown = (e) => {
+    const all = Array.from(menu.querySelectorAll("[data-i]")), at = all.indexOf(document.activeElement), one = menu.classList.contains("one");
+    const step = { ArrowDown: one ? 1 : 2, ArrowUp: one ? -1 : -2, ArrowRight: one ? 0 : 1, ArrowLeft: one ? 0 : -1 }[e.key];
+    if (e.key === "Escape") { const btn = menuFor; closeMenu(); btn.focus(); }
+    else if (e.key === "Enter" && at < 0 && all[0]) all[0].click(); // Enter in the filter box takes the first match
+    else if (step && (at >= 0 || e.key === "ArrowDown")) { e.preventDefault(); (all[at < 0 ? 0 : at + step] || document.activeElement).focus(); }
+  };
+  let fonts = []; // the families Figma has, asked for when the style tab first opens
+  $("st-type").onclick = () => openMenu($("st-type"), style.types || [], style.type, (id) => askStyle({ type: id }));
+  $("st-font").onclick = () => {
+    const base = ((style.presets || []).find((p) => p.id === style.def.id) || { def: style.def }).def.font;
+    // "" is the preset's own font, named so the user sees what that is.
+    openMenu($("st-font"), [{ id: "", name: base, hint: t("fontDefault") }].concat(fonts.filter((f) => f !== base).map((f) => ({ id: f, name: f }))), (style.choice.custom || {}).font || "", (id) => setCustom("font", id || undefined), true);
+  };
+  document.addEventListener("pointerdown", (e) => { if (menuFor && !menu.contains(e.target) && e.target !== menuFor) closeMenu(); });
+  $("pane-style").addEventListener("scroll", closeMenu);
+  addEventListener("resize", closeMenu);
+
   // Relay plugin main-thread frames: the register frame is cached here and
   // re-sent on every reconnect, the selection frame drives the list above, and
   // everything else goes to the server.
@@ -583,6 +998,21 @@
       sendRegister();
       showReadOnly(reg.read_only !== false);
       paint();
+      return;
+    }
+    if (msg.winSize) { size = msg.winSize; fit(); }
+    if (msg.lang !== undefined) {
+      lang = msg.lang === "vi" ? "vi" : "en";
+      applyLang();
+      return;
+    }
+    if (msg.diagramStyle) {
+      style = Object.assign({}, style, { error: null }, msg.diagramStyle);
+      drawStyle();
+      return;
+    }
+    if (msg.diagramFonts) {
+      fonts = msg.diagramFonts;
       return;
     }
     if (msg.theme !== undefined) {
@@ -624,6 +1054,5 @@
   });
 
   connect();
-  renderActivity();
-  paint();
+  applyLang();
 </script>
