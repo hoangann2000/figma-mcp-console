@@ -37,7 +37,7 @@ global.figma = {
   getStyleByIdAsync: async (id) => (id === "S1" ? { name: "Surface/White" } : null),
   variables: { getVariableByIdAsync: async (id) => (id === "V1" ? { name: "color/bg" } : null) },
 };
-eval(src + "\nglobalThis.__h = handlers; globalThis.__resolve = resolveRefs; globalThis.__ser = serialize; globalThis.__layout = layoutFlow; globalThis.__mermaid = parseMermaidFlow; globalThis.__presets = DIAGRAM_PRESETS; globalThis.__clean = cleanStyleChoice; globalThis.__style = resolveDiagramStyle; globalThis.__types = DIAGRAM_TYPES; globalThis.__samples = DIAGRAM_SAMPLES; globalThis.__guess = guessText; globalThis.__spec = diagramSpec; globalThis.__ends = erdEnds; globalThis.__route = routeBetween; globalThis.__reroute = rerouteDiagram; globalThis.__join = erdJoin; globalThis.__model = modelWarnings; globalThis.__lanes = sceneLanes; globalThis.__tree = sceneTree;");
+eval(src + "\nglobalThis.__h = handlers; globalThis.__resolve = resolveRefs; globalThis.__ser = serialize; globalThis.__layout = layoutFlow; globalThis.__mermaid = parseMermaidFlow; globalThis.__presets = DIAGRAM_PRESETS; globalThis.__clean = cleanStyleChoice; globalThis.__style = resolveDiagramStyle; globalThis.__types = DIAGRAM_TYPES; globalThis.__samples = DIAGRAM_SAMPLES; globalThis.__guess = guessText; globalThis.__spec = diagramSpec; globalThis.__ends = erdEnds; globalThis.__route = routeBetween; globalThis.__reroute = rerouteDiagram; globalThis.__join = erdJoin; globalThis.__model = modelWarnings; globalThis.__lanes = sceneLanes; globalThis.__tree = sceneTree; globalThis.__webLayout = webLayout; globalThis.__webFont = webFont; globalThis.__webGrad = webGradientTransform; globalThis.__webColour = webColourName; globalThis.__flowPlan = webFlowPlan; globalThis.__webFit = webFit; globalThis.__webGradient = webGradient; globalThis.__watch = watchPage; globalThis.__flowNo = webFlowNumbers;");
 (async () => {
   const ctx = await __resolve(__ser(screen, 1, true, false));
   console.log(ctx.boundVariables, ctx.fillStyle, ctx.children.find((c) => c.name === "Price").segments);
@@ -863,6 +863,214 @@ eval(src + "\nglobalThis.__h = handlers; globalThis.__resolve = resolveRefs; glo
     const k = 200 / 390, line = hotFrame.children.find((c) => c.name === "a → b"), first = line.network.vertices[0];
     assert.ok(Math.abs(ring.width - (350 * k + 4)) < 1 && Math.abs(line.x + first.x - ring.x - (350 * k + 2)) < 1.5, "the line leaves from the button's right edge");
 
+    // web: auto layout only where it puts every child exactly where the browser did
+    const row = [{ x: 24, y: 10, w: 120, h: 60 }, { x: 160, y: 10, w: 120, h: 60 }, { x: 296, y: 25, w: 80, h: 40 }];
+    assert.strictEqual(__webLayout(row, 400, 80, "row"), null, "the third box sits lower: no single alignment");
+    row[2].y = 10;
+    assert.deepStrictEqual(__webLayout(row, 400, 80, "row"), { mode: "HORIZONTAL", gap: 16, left: 24, right: 0, top: 10, bottom: 10, align: "MIN", justify: "MIN", hugMain: false, hugCross: true, fill: [], grow: [] });
+    const col = [{ x: 50, y: 0, w: 100, h: 20 }, { x: 40, y: 28, w: 120, h: 20 }];
+    assert.deepStrictEqual(__webLayout(col, 200, 60, ""), { mode: "VERTICAL", gap: 8, top: 0, bottom: 0, left: 40, right: 40, align: "CENTER", justify: "MIN", hugMain: false, hugCross: true, fill: [], grow: [] }, "a block stacks down; centred children");
+    assert.strictEqual(__webLayout([{ x: 0, y: 0, w: 10, h: 10 }, { x: 0, y: 30, w: 10, h: 10 }, { x: 0, y: 45, w: 10, h: 10 }], 10, 60, ""), null, "uneven gaps");
+    assert.strictEqual(__webLayout([{ x: 0, y: 0, w: 10, h: 10, abs: true }, { x: 0, y: 20, w: 10, h: 10 }], 10, 40, ""), null, "one child left in the flow of a box that draws nothing");
+    // a button: one word inside its padding hugs it both ways
+    const btnLay = __webLayout([{ x: 16, y: 10, w: 60, h: 20 }], 92, 40, "row", { pad: [10, 16, 10, 16], one: true });
+    assert.deepStrictEqual([btnLay.mode, btnLay.left, btnLay.right, btnLay.top, btnLay.bottom, btnLay.hugMain, btnLay.hugCross], ["HORIZONTAL", 16, 16, 10, 10, true, true]);
+    assert.strictEqual(__webLayout([{ x: 16, y: 10, w: 60, h: 20 }], 92, 40, "row"), null, "a lone child of a box that draws nothing is handed up instead");
+    // a card: a positioned badge stays out of the flow; full-width children fill across, so the card does not hug it
+    const card = __webLayout([{ x: 300, y: 4, w: 20, h: 20, abs: true }, { x: 16, y: 16, w: 288, h: 100, fill: true }, { x: 16, y: 132, w: 288, h: 40, fill: true }, { x: 16, y: 188, w: 80, h: 20 }], 320, 224, "", { pad: [16, 16, 16, 16], one: true });
+    assert.deepStrictEqual([card.mode, card.gap, card.fill, card.hugMain, card.hugCross, card.left, card.right], ["VERTICAL", 16, [1, 2], true, false, 16, 16]);
+    // justify-content: space-between keeps the ends apart, center keeps the middle; a growing child fills along
+    const nav = __webLayout([{ x: 24, y: 20, w: 100, h: 24 }, { x: 1316, y: 20, w: 100, h: 24 }], 1440, 64, "row", { pad: [0, 24, 0, 24], justify: "space-between" });
+    assert.deepStrictEqual([nav.justify, nav.gap, nav.left, nav.right, nav.align, nav.hugMain], ["SPACE_BETWEEN", 1192, 24, 24, "CENTER", false]);
+    const mid = __webLayout([{ x: 612, y: 0, w: 100, h: 40 }, { x: 728, y: 0, w: 100, h: 40 }], 1440, 40, "row", { justify: "center" });
+    assert.deepStrictEqual([mid.justify, mid.left, mid.right], ["CENTER", 0, 0]);
+    const grown = __webLayout([{ x: 0, y: 0, w: 40, h: 40 }, { x: 48, y: 0, w: 352, h: 40, grow: 1 }], 400, 40, "row");
+    assert.deepStrictEqual([grown.grow, grown.hugMain], [[1], false]);
+    const chat = __webLayout([{ x: 0, y: 6, w: 386, h: 358, grow: 1 }, { x: 0, y: 367, w: 386, h: 94 }], 386, 470, "column");
+    assert.deepStrictEqual([chat.top, chat.bottom], [6, 9], "a growing child fills only the room it had: the end is kept");
+    const send = __webLayout([{ x: 6, y: 6, w: 14, h: 14 }], 26, 26, "row", { pad: [7, 7, 7, 7], one: true });
+    assert.deepStrictEqual([send.left, send.right, send.top, send.bottom, send.hugMain], [6, 6, 6, 6, true], "padding is where the child is, not the stylesheet's rounding of it");
+    // web: fonts are matched by family and weight, missing ones replaced and named; Japanese falls back to a Japanese font
+    const fonts = new Map([["inter", ["Inter", ["Regular", "Medium", "Semi Bold", "Bold", "Italic"]]], ["noto sans jp", ["Noto Sans JP", ["Regular", "Bold"]]]]);
+    assert.deepStrictEqual(__webFont(fonts, '"Inter", sans-serif', 600, false, "Hi"), { family: "Inter", style: "Semi Bold", missing: null });
+    assert.deepStrictEqual(__webFont(fonts, "Manrope, sans-serif", 700, false, "Hi"), { family: "Inter", style: "Bold", missing: "Manrope" });
+    assert.deepStrictEqual(__webFont(fonts, "Manrope", 400, false, "ログイン"), { family: "Noto Sans JP", style: "Regular", missing: "Manrope" });
+    assert.deepStrictEqual(__webFont(fonts, "Inter", 400, true, "x").style, "Italic");
+    assert.deepStrictEqual(__webFont(fonts, 'sohne-var, "Inter", sans-serif', 400, false, "Hi"), { family: "Inter", style: "Regular", missing: "sohne-var" }, "a stand-in further down the stack is used, and the page's own font is named");
+    // web: 90deg runs left to right, which is Figma's untransformed gradient
+    assert.deepStrictEqual(__webGrad(90).map((r) => r.map((v) => Math.round(v * 1000) / 1000 + 0)), [[1, 0, 0], [0, 1, 0]]);
+    // web: a captured page becomes a frame of layers; a box that draws nothing hands its children up
+    figma.listAvailableFontsAsync = async () => [{ fontName: { family: "Inter", style: "Regular" } }, { fontName: { family: "Inter", style: "Bold" } }];
+    figma.base64Decode = (s) => [s.length];
+    figma.createImage = (bytes) => ({ hash: "web" + bytes[0] });
+    figma.createRectangle = () => layer("RECTANGLE");
+    figma.createNodeFromSvg = () => layer("FRAME");
+    figma.viewport = { scrollAndZoomIntoView() {} };
+    const leaf = (k, extra) => Object.assign({ k, x: 0, y: 0, w: 10, h: 10 }, extra);
+    const pageTree = { title: "Sign in", w: 400, h: 300, bg: [255, 255, 255, 1], root: { k: "box", x: 0, y: 0, w: 400, h: 300, kids: [
+      { k: "box", tag: "div", name: "row", dir: "row", x: 0, y: 0, w: 400, h: 80, kids: [
+        { k: "box", name: "card", x: 24, y: 10, w: 120, h: 60, bg: [255, 255, 255, 1], border: { w: [1, 1, 1, 1], c: [208, 213, 221, 1] }, radius: [8, 8, 8, 8], shadow: [{ c: [0, 0, 0, 0.1], x: 0, y: 1, blur: 2, spread: 0, inset: false }], kids: [] },
+        { k: "box", name: "btn", x: 160, y: 10, w: 120, h: 60, bgi: [{ angle: 90, stops: [{ c: [255, 51, 102, 1], at: 0 }, { c: [255, 119, 153, 1], at: 1 }] }], kids: [
+          { k: "text", text: "Log in", x: 190, y: 30, w: 60, h: 20, lines: 1, color: [255, 255, 255, 1], font: { family: "Inter", weight: 700, size: 14, lh: 20, ls: 0, align: "center" } }] }] },
+      { k: "box", name: "plain", x: 0, y: 100, w: 400, h: 40, kids: [leaf("img", { src: "http://x/a.png", x: 10, y: 110 }), leaf("img", { src: "http://x/gone.png", x: 30, y: 110 }), leaf("svg", { svg: "<svg/>", x: 50, y: 110, pos: "absolute" })] }] } };
+    const webOut = await __h.import_web({ url: "http://x", shots: [{ width: 400, page: pageTree, images: { "http://x/a.png": "AAAA" }, failed: ["http://x/gone.png"] }] });
+    const webFrame = made[webOut.frames[0].id], kidsOf = (n) => n.children.map((c) => c.name);
+    assert.strictEqual(webFrame.name, "Sign in · 400");
+    assert.deepStrictEqual(kidsOf(webFrame), ["row", "plain"]);
+    const plainF = webFrame.children[1];
+    assert.deepStrictEqual([plainF.layoutMode, plainF.children[2].layoutPositioning], ["HORIZONTAL", "ABSOLUTE"], "two pictures in a row lay out; the positioned icon stays where it was, out of the flow");
+    const rowF = webFrame.children[0], btnF = rowF.children[1];
+    assert.deepStrictEqual([rowF.layoutMode, rowF.itemSpacing, rowF.paddingLeft, webOut.autoLayout, btnF.layoutMode], ["HORIZONTAL", 16, 24, 3, "VERTICAL"], "the row, the button around its word, the two pictures");
+    assert.deepStrictEqual([btnF.fills[0].type, rowF.children[0].strokeWeight, rowF.children[0].effects[0].type, btnF.children[0].fontName.style], ["GRADIENT_LINEAR", 1, "DROP_SHADOW", "Bold"]);
+    assert.deepStrictEqual([plainF.children[0].fills[0].type, plainF.children[1].fills[0].color.r < 1], ["IMAGE", true], "a picture that could not be fetched is grey");
+    assert.match(webOut.warnings.join("\n"), /1 picture\(s\) could not be fetched/);
+    // web: a grain texture blends and tiles at its CSS size; words that start after a bold run start that far in
+    figma.createImage = (bytes) => ({ hash: "web" + bytes[0], getSizeAsync: async () => ({ width: 512, height: 512 }) });
+    const grainOut = await __h.import_web({ url: "http://x", shots: [{ width: 400, images: { "http://x/n.png": "AAAA" }, page: { title: "G", w: 400, h: 300, root: { k: "box", x: 0, y: 0, w: 400, h: 300, kids: [
+      { k: "box", name: "grain", x: 0, y: 0, w: 400, h: 200, opacity: 0.6, blend: "overlay", bgi: [{ url: "http://x/n.png" }], bgSize: "256px 256px", bgRepeat: "repeat", kids: [] },
+      { k: "text", text: "Purpose-built for teams", x: 10, y: 210, w: 300, h: 40, lines: 2, indent: 120, color: [0, 0, 0, 1], font: { family: "Inter", weight: 400, size: 16, lh: 20 } },
+      { k: "box", name: "loose", x: 0, y: 250, w: 400, h: 50, kids: [leaf("img", { name: "A", x: 0, y: 250 }), leaf("img", { name: "B", x: 100, y: 270, w: 30 })] }] } } }] });
+    const [grain, runOn] = made[grainOut.frames[0].id].children;
+    assert.deepStrictEqual(kidsOf(made[grainOut.frames[0].id]).slice(2), ["A", "B"], "a box that draws nothing and lays nothing out is gone, its children are the page's");
+    // web: a see-through header casts its shadow from its box, over the banner after it; a centred row keeps the box that gives an icon its room
+    const icon = { k: "box", name: "slot", dir: "row", justify: "center", x: 30, y: 62, w: 36, h: 36, kids: [leaf("img", { src: "http://x/a.png", x: 37, y: 69, w: 22, h: 22 })] };
+    const headOut = await __h.import_web({ url: "http://x", shots: [{ width: 400, images: { "http://x/a.png": "AAAA" }, page: { title: "N", w: 400, h: 100, root: { k: "box", x: 0, y: 0, w: 400, h: 100, kids: [
+      { k: "box", name: "page", x: 0, y: 0, w: 400, h: 100, bg: [250, 250, 250, 1], kids: [
+        { k: "box", name: "nav", pos: "relative", x: 0, y: 0, w: 400, h: 60, shadow: [{ c: [0, 0, 0, 0.06], x: 0, y: 6, blur: 6, spread: 0, inset: false }], kids: [] },
+        { k: "box", name: "banner", dir: "row", justify: "center", x: 0, y: 60, w: 400, h: 40, bg: [238, 77, 45, 1], kids: [icon, leaf("img", { src: "http://x/a.png", x: 66, y: 70, w: 304, h: 20 })] }] }] } } }] });
+    const sheet = made[headOut.frames[0].id].children[0], [navF, bannerF] = sheet.children;
+    assert.deepStrictEqual([sheet.itemReverseZIndex, Math.round(navF.fills[0].color.r * 255), bannerF.children[0].name, bannerF.primaryAxisAlignItems, bannerF.paddingLeft], [true, 250, "slot", "CENTER", 0]);
+    // web: parts that repeat become one component beside the page, each use an instance keeping its own words
+    const copyOf = (n) => { const c = layer(n.type); for (const k in n) if (!["id", "children", "parent", "data"].includes(k) && typeof n[k] !== "function") c[k] = n[k]; (n.children || []).forEach((k) => c.appendChild(copyOf(k))); c.clone = function () { return copyOf(this); }; return c; };
+    const frameMaker = figma.createFrame;
+    figma.createFrame = () => Object.assign(frameMaker(), { clone() { return copyOf(this); } });
+    figma.createComponentFromNode = (n) => Object.assign(n, { type: "COMPONENT", createInstance() { return Object.assign(copyOf(this), { type: "INSTANCE" }); } });
+    const pill = (x, word) => ({ k: "box", name: "Button · " + word, x, y: 10, w: 80, h: 32, bg: [0, 0, 0, 1], radius: [16, 16, 16, 16], pad: [6, 12, 6, 12], kids: [
+      { k: "text", text: word, x: x + 12, y: 16, w: 56, h: 20, lines: 1, color: [255, 255, 255, 1], font: { family: "Inter", weight: 400, size: 14, lh: 20 } }] });
+    const pillOut = await __h.import_web({ url: "http://x", shots: [{ width: 400, page: { title: "P", w: 400, h: 60, root: { k: "box", x: 0, y: 0, w: 400, h: 60, kids: [
+      { k: "box", name: "bar", dir: "row", x: 0, y: 0, w: 400, h: 52, kids: [pill(10, "One"), pill(100, "Two"), pill(190, "Three")] }] } } }] });
+    const bar = made[pillOut.frames[0].id].children[0], comps = made[pillOut.componentsFrame];
+    assert.deepStrictEqual([pillOut.components, pillOut.instances, comps.name, comps.children.map((c) => [c.type, c.name])], [1, 3, "Components · P", [["COMPONENT", "Button"]]]);
+    assert.deepStrictEqual(bar.children.map((c) => [c.type, c.name, c.children[0].characters]), [["INSTANCE", "Button · One", "One"], ["INSTANCE", "Button · Two", "Two"], ["INSTANCE", "Button · Three", "Three"]], "each use keeps its words, in its place");
+    // web: a kind made twice in two looks is one set, its variants named by what differs
+    figma.combineAsVariants = (list, parent, index) => { const set = layer("COMPONENT_SET"); list.forEach((c) => { parent.children.splice(parent.children.indexOf(c), 1); set.appendChild(c); }); parent.insertChild(index, set); return set; };
+    const tone = (x, word, bg) => Object.assign(pill(x, word), { bg });
+    const twoOut = await __h.import_web({ url: "http://x", shots: [{ width: 400, page: { title: "Q", w: 400, h: 60, root: { k: "box", x: 0, y: 0, w: 400, h: 60, kids: [
+      { k: "box", name: "bar", dir: "row", x: 0, y: 0, w: 400, h: 52, kids: [tone(10, "A", [0, 0, 0, 1]), tone(100, "B", [0, 0, 0, 1]), tone(190, "C", [250, 250, 250, 1]), tone(280, "D", [250, 250, 250, 1])] }] } } }] });
+    const setBox = made[twoOut.componentsFrame];
+    assert.deepStrictEqual([twoOut.components, twoOut.variantSets, setBox.children.map((c) => [c.type, c.name]), setBox.children[0].children.map((c) => c.name)],
+      [2, 1, [["COMPONENT_SET", "Button"]], ["Style=Filled Black", "Style=Filled White"]]);
+    assert.strictEqual(__webColour({ r: 0.94, g: 0.75, b: 0 }), "Yellow");
+    // a part fixed on the screen (a chat button) is the frame's top child, fixed when scrolling in Present
+    const fixOut = await __h.import_web({ url: "http://x", components: false, shots: [{ width: 400, page: { title: "F", w: 400, h: 2000, root: { k: "box", x: 0, y: 0, w: 400, h: 2000, kids: [
+      { k: "box", name: "chat", pos: "fixed", x: 340, y: 600, w: 40, h: 40, bg: [0, 0, 255, 1] }, { k: "box", name: "body", x: 0, y: 0, w: 400, h: 1800, bg: [250, 250, 250, 1] }] } } }] });
+    const fixF = made[fixOut.frames[0].id];
+    assert.deepStrictEqual([fixF.children[fixF.children.length - 1].name, fixF.numberOfFixedChildren], ["chat", 1]);
+    // several pages: side by side, a wider gap where the next starts
+    const plain = (title, w, h) => ({ title, w, h, root: { k: "box", x: 0, y: 0, w, h, kids: [] } });
+    const rowsOut = await __h.import_web({ url: "http://x", components: false, shots: [{ width: 400, page: plain("A", 400, 100) }, { width: 200, page: plain("A", 200, 300) }, { width: 400, row: 1, page: plain("B", 400, 50) }] });
+    const [a1, a2, b1] = rowsOut.frames.map((f) => made[f.id]);
+    assert.deepStrictEqual([a2.x - a1.x, a2.y - a1.y, b1.x - a2.x, b1.y - a1.y, rowsOut.componentsFrame], [500, 0, 600, 0, undefined]);
+    // the same part on the desktop and the phone page is one set, told apart by breakpoint
+    const tall = (x, word) => Object.assign(pill(x, word), { h: 40 });
+    const pageOf = (kids) => ({ title: "R", w: 400, h: 60, root: { k: "box", x: 0, y: 0, w: 400, h: 60, kids: [{ k: "box", name: "bar", dir: "row", x: 0, y: 0, w: 400, h: 52, kids }] } });
+    const bpOut = await __h.import_web({ url: "http://x", shots: [{ width: 400, page: pageOf([pill(10, "A"), pill(100, "B")]) }, { width: 300, page: Object.assign(pageOf([tall(10, "A"), tall(100, "B")]), { w: 300 }) }] });
+    assert.deepStrictEqual(made[bpOut.componentsFrame].children[0].children.map((c) => c.name), ["Breakpoint=400, Size=Small", "Breakpoint=300, Size=Large"]);
+    // web: links open their address; a part that changes under the pointer gets a Hover state its default changes to
+    const reactive = (o) => Object.assign(o, { async setReactionsAsync(r) { this.reactions = r; } });
+    figma.createFrame = () => reactive(Object.assign(frameMaker(), { clone() { return reactive(copyOf(this)); } }));
+    figma.createComponentFromNode = (n) => reactive(Object.assign(n, { type: "COMPONENT", clone() { return reactive(copyOf(this)); }, createInstance() { return reactive(Object.assign(copyOf(this), { type: "INSTANCE" })); } }));
+    const hov = { bg: [255, 0, 0, 1], color: [255, 255, 255, 1], from: [255, 255, 255, 1] };
+    const navLink = (x, word) => Object.assign(pill(x, word), { href: "https://x/" + word.toLowerCase(), hover: hov });
+    const hoverOut = await __h.import_web({ url: "http://x", shots: [{ width: 400, page: { title: "H", w: 400, h: 120, root: { k: "box", x: 0, y: 0, w: 400, h: 120, kids: [
+      { k: "box", name: "bar", dir: "row", x: 0, y: 0, w: 400, h: 52, kids: [navLink(10, "Docs"), navLink(100, "Blog")] },
+      Object.assign(pill(10, "Buy"), { y: 70, kids: [{ k: "text", text: "Buy", x: 22, y: 76, w: 56, h: 20, lines: 1, color: [255, 255, 255, 1], font: { family: "Inter", weight: 400, size: 14, lh: 20 } }], hover: { opacity: 0.8 } })] } } }] });
+    const hoverSets = made[hoverOut.componentsFrame].children;
+    // the links and the button are one kind (Button): one set, each look with its Default and Hover
+    assert.deepStrictEqual([hoverOut.hoverStates, hoverOut.links, hoverSets.map((c) => [c.type, c.children.map((v) => v.name)])],
+      [2, 2, [["COMPONENT_SET", ["Variant=Docs, State=Default", "Variant=Buy, State=Default", "Variant=Docs, State=Hover", "Variant=Buy, State=Hover"]]]]);
+    const state = (nm) => hoverSets[0].children.find((v) => v.name === nm), def = state("Variant=Docs, State=Default"), over = state("Variant=Docs, State=Hover");
+    assert.deepStrictEqual([def.reactions[0].trigger.type, def.reactions[0].actions[0].destinationId === over.id, over.fills[0].color.r], ["ON_HOVER", true, 1], "the default turns red under the pointer");
+    const navInst = made[hoverOut.frames[0].id].children[0].children;
+    assert.deepStrictEqual(navInst.map((i) => [i.reactions[0].actions[0].url, i.reactions[1].trigger.type]), [["https://x/docs", "ON_HOVER"], ["https://x/blog", "ON_HOVER"]], "each link goes to its own address and still changes under the pointer");
+    // several pages: a link to another of them goes to its frame; a font chosen is used for every word
+    const linkTo = (url) => ({ k: "box", x: 0, y: 0, w: 100, h: 40, href: url, bg: [0, 0, 0, 1], kids: [{ k: "text", text: "Next", x: 0, y: 0, w: 100, h: 20, lines: 1, color: [0, 0, 0, 1], font: { family: "Times", weight: 400, size: 14, lh: 20 } }] });
+    const pg = (title, url, kids) => ({ title, url, w: 400, h: 100, root: { k: "box", x: 0, y: 0, w: 400, h: 100, kids } });
+    const navOut = await __h.import_web({ url: "file:///p/a.html", components: false, look: { font: "Inter", diagram: true }, shots: [
+      { width: 400, page: pg("A", "file:///p/a.html", [linkTo("file:///p/b.html#top"), Object.assign(linkTo("https://elsewhere/"), { y: 50 })]) },
+      { width: 400, row: 1, page: pg("B", "file:///p/b.html", []) }] });
+    const [fa, fb] = navOut.frames.map((f) => made[f.id]), [go, out] = fa.children;
+    assert.deepStrictEqual([go.reactions[0].actions[0].destinationId === fb.id, out.reactions[0].actions[0].url, go.children[0].fontName.family, navOut.links],
+      [true, "https://elsewhere/", "Inter", 2], "a link to a page drawn here goes to its frame; the font chosen is used");
+    assert.ok(navOut.diagram && !navOut.warnings, "a screen flow of the pages is drawn");
+    assert.strictEqual(state("Variant=Buy, State=Hover").opacity, 0.8, "a button used once gets its Hover state too");
+    // web: a sharp ring shadow (0 0 0 1px) is the box's border, drawn outside; under the pointer it takes the hover ring
+    const ringOut = await __h.import_web({ url: "http://x", shots: [{ width: 400, page: { title: "C", w: 400, h: 60, root: { k: "box", x: 0, y: 0, w: 400, h: 60, kids: [
+      Object.assign(pill(10, "Accept"), { shadow: [{ c: [212, 222, 233, 1], x: 0, y: 0, blur: 0, spread: 1, inset: false }, { c: [0, 0, 0, 0.1], x: 0, y: 2, blur: 4, spread: 0, inset: false }], hover: { shadow: [{ c: [149, 164, 186, 1], x: 0, y: 0, blur: 0, spread: 1, inset: false }] } })] } } }] });
+    const [ringDef, ringOver] = made[ringOut.componentsFrame].children[0].children;
+    assert.deepStrictEqual([ringDef.strokeAlign, ringDef.strokeWeight, Math.round(ringDef.strokes[0].color.r * 255), ringDef.effects.length, ringDef.effects[0].showShadowBehindNode, Math.round(ringOver.strokes[0].color.r * 255), ringOver.effects.length], ["OUTSIDE", 1, 212, 1, false, 149, 0], "a shadow never shows through the box, as in CSS");
+    // web: a round gradient: its centre lands on the middle of Figma's, its edge on the side
+    const round = __webGradient({ radial: [0.25, 0.5, 0.5, 1], stops: [{ c: [0, 0, 0, 1], at: 0 }, { c: [255, 255, 255, 1], at: 1 }] }), to = (x, y) => round.gradientTransform.map((m) => m[0] * x + m[1] * y + m[2]);
+    assert.deepStrictEqual([round.type, to(0.25, 0.5), to(0.75, 0.5)], ["GRADIENT_RADIAL", [0.5, 0.5], [1, 0.5]]);
+    // web: a site's own name for a known font; another font keeps the line's length and the number of lines
+    const have = new Map(["Inter", "Roboto Mono", "Helvetica"].map((f) => [f.toLowerCase(), [f, ["Light", "Regular", "Bold"]]]));
+    const pick = (stack, w) => { const f = __webFont(have, stack, w || 400, false, "a"); return [f.family, f.style, f.missing, !!f.near]; };
+    assert.deepStrictEqual([pick("Shopify-Inter, Helvetica", 330), pick("__Roboto_Mono_a1b2c3, x"), pick("Brandon, Helvetica"), pick("Helvetica")],
+      [["Inter", "Light", null, true], ["Roboto Mono", "Regular", null, true], ["Helvetica", "Regular", "Brandon", false], ["Helvetica", "Regular", null, false]]);
+    const typed = (per, wide) => ({ letterSpacing: { value: 0 }, get width() { return 40 * (per + this.letterSpacing.value); }, get height() { return 20 * Math.ceil((40 * (per + this.letterSpacing.value)) / wide); } });
+    const one = typed(10.5, 1e9), para = typed(10.5, 200), tooWide = typed(30, 200), words40 = "x".repeat(40);
+    __webFit(one, { text: words40, lines: 1, w: 400, font: { size: 20, lh: 20 } });
+    __webFit(para, { text: words40, lines: 2, w: 200, font: { size: 20, lh: 20 } });
+    __webFit(tooWide, { text: words40, lines: 1, w: 400, font: { size: 20, lh: 20 } });
+    assert.deepStrictEqual([Math.round(one.width), para.height, +tooWide.letterSpacing.value.toFixed(2)], [400, 40, -1.4], "as long, as many lines, never squeezed past reading");
+    // web: a recorded flow: numbered screens, pictures shared, the clicked layer opens the screen it led to; a part without a layer gets a hotspot
+    const spotMaker = figma.createRectangle;
+    figma.createRectangle = () => reactive(spotMaker());
+    // As Figma does: a screen that gets a link starts a flow by itself, and the same screen twice is refused.
+    let starts = [];
+    Object.defineProperty(figma.currentPage, "flowStartingPoints", { configurable: true, get: () => starts.length || !figma.currentPage.children ? starts : figma.currentPage.children.filter((c) => /^0\d /.test(c.name)).map((c) => ({ nodeId: c.id, name: "Flow 1" })),
+      set: (v) => { if (new Set(v.map((p) => p.nodeId)).size < v.length) throw new Error("in set_flowStartingPoints: Found duplicate input nodeIds"); starts = v; } });
+    const screenOf = (title, kids) => ({ width: 400, page: { title, w: 400, h: 200, root: { k: "box", x: 0, y: 0, w: 400, h: 200, kids } } });
+    const tourOut = await __h.import_web({ url: "http://x", look: { diagram: true }, images: { "http://x/a.png": "AAAA" }, flow: { links: [{ from: 0, to: 1, x: 10, y: 10, w: 80, h: 32 }, { from: 1, to: 0, x: 200, y: 150, w: 60, h: 20, label: "Back" }] },
+      shots: [screenOf("List", [Object.assign(pill(10, "Open"), { href: "https://x/open", hover: hov })]), screenOf("Detail", [leaf("img", { src: "http://x/a.png" })])] });
+    const [listF, detailF] = tourOut.frames.map((f) => made[f.id]), spot = detailF.children[1];
+    assert.deepStrictEqual([listF.name, detailF.name, tourOut.flowLinks, detailF.children[0].fills[0].type, figma.currentPage.flowStartingPoints], ["01 List · 400", "02 Detail · 400", 2, "IMAGE", [{ nodeId: listF.id, name: "List · 400" }]]);
+    assert.deepStrictEqual(listF.children[0].reactions.map((r) => [r.trigger.type, r.actions[0].type, r.actions[0].navigation]), [["ON_CLICK", "NODE", "NAVIGATE"], ["ON_HOVER", "NODE", "CHANGE_TO"]], "the click opens the screen, not the address; the hover stays");
+    assert.deepStrictEqual([spot.name, spot.x, spot.y, spot.reactions[0].actions[0].destinationId], ["Hotspot · Back", 200, 150, listF.id]);
+    const mapG = figma.currentPage.children.find((c) => c.name === "Flow arrows");
+    assert.ok(tourOut.diagram && !tourOut.warnings, "a userflow of the recorded screens is drawn");
+    assert.deepStrictEqual(JSON.parse(made[tourOut.diagram].getPluginData("diagram")).edges.map((e) => [e.from, e.to]), [["start", "p0"], ["p0", "p1"], ["p1", "p0"]]);
+    const gapOut = await __h.import_web({ url: "http://x", look: { diagram: true }, flow: { links: [{ from: 0, to: 1, x: 10, y: 10, w: 80, h: 32 }] }, shots: [screenOf("A", []), screenOf("B", []), screenOf("C", [])] });
+    const gapD = JSON.parse(made[gapOut.diagram].getPluginData("diagram"));
+    assert.deepStrictEqual(gapD.edges.map((e) => [e.from, e.to]), [["start", "p0"], ["p0", "p1"], ["p1", "p2"]], "a screen reached with no press seen follows the one before");
+    assert.deepStrictEqual(mapG.children.map((c) => c.name), ["01 → 02", "“Back” → 01"], "a step on gets an arrow, the way back a note");
+    // the plan: 0 → 1 → 2, 0 → 3 further on, 4 and 5 are states of 1, 6 is reached from state 4
+    const lk = (from, to, y) => ({ from, to, x: 10, y, w: 80, h: 20 }), of7 = [-1, -1, -1, -1, 1, 1, -1], size7 = of7.map(() => [1440, 900]);
+    const links7 = [lk(0, 1, 100), lk(1, 2, 100), lk(0, 3, 110), lk(1, 4, 300), lk(1, 5, 400), lk(4, 6, 50), lk(2, 0, 20)], p7 = __flowPlan(size7, links7, of7, 1);
+    assert.deepStrictEqual(__flowNo(of7), ["01", "02", "03", "04", "02.1", "02.2", "05"]);
+    const [A, B, C, D, E, F, G] = p7.at;
+    assert.ok([A, B, C, D, G].every((p) => p[1] === 0) && A[0] < B[0] && B[0] < C[0] && C[0] < D[0] && D[0] < G[0] && E[0] === B[0] && E[1] > B[1] + 900 && F[1] > E[1] + 900, "one row in the order reached, states under their screen");
+    assert.ok(p7.arrows.every((a) => a.pts.every(([, y]) => y <= 900 * 3 + 160 * 3)), "arrows stay by the row, not below the longest page");
+    for (let i = 0; i < 7; i++) for (let k = 0; k < i; k++) assert.ok(Math.abs(p7.at[i][0] - p7.at[k][0]) >= 1440 || Math.abs(p7.at[i][1] - p7.at[k][1]) >= 900, "no screen over another");
+    assert.deepStrictEqual([p7.arrows.map((a) => a.link).sort(), p7.notes.map((n) => n.link)], [[0, 1, 2, 3, 4, 5], [6]]);
+    for (const a of p7.arrows) for (let k = 1; k < a.pts.length; k++) for (const [x, y] of p7.at) {
+      const [p, q] = [a.pts[k - 1], a.pts[k]], over = (i, lo, size) => Math.min(Math.max(p[i], q[i]), lo + size) - Math.max(Math.min(p[i], q[i]), lo);
+      assert.ok(!(over(0, x, 1440) >= 0 && over(1, y, 900) >= 0) || over(0, x, 1440) <= 0, "no arrow runs over a screen");
+    }
+    assert.ok(Math.abs(p7.arrows.find((a) => a.link === 0).label[1] - p7.arrows.find((a) => a.link === 2).label[1]) >= 72, "words of two presses side by side stay apart");
+    // it is drawn on a page of its own, which goes again when the drawing fails
+    const home = figma.currentPage, pagesMade = [];
+    figma.createPage = () => { const pg = layer("PAGE"); pagesMade.push(pg); const gone = pg.remove; pg.remove = function () { this.gone = true; if (gone && this.parent) gone.call(this); }; return pg; };
+    figma.setCurrentPageAsync = async (pg) => { figma.currentPage = pg; };
+    const ownOut = await __h.import_web({ url: "http://x", flow: { links: [], page: "Flow · x" }, shots: [screenOf("List", [pill(10, "A")])] });
+    assert.deepStrictEqual([figma.currentPage.name, figma.currentPage === pagesMade[0], made[ownOut.frames[0].id].parent === pagesMade[0]], ["Flow · x", true, true]);
+    figma.currentPage = home;
+    await assert.rejects(__h.import_web({ url: "http://x", flow: { links: [], page: "Flow · y" }, shots: [{ width: 400, page: "{" }] }));
+    assert.deepStrictEqual([figma.currentPage === home, pagesMade[1].gone], [true, true]);
+    figma.createRectangle = spotMaker;
+    figma.createFrame = frameMaker;
+    assert.deepStrictEqual([grain.blendMode, grain.opacity, grain.fills[0].scaleMode, grain.fills[0].scalingFactor, runOn.paragraphIndent], ["OVERLAY", 0.6, "TILE", 0.5, 120]);
+
     // notations: UML writes multiplicities, C4 colours the architecture; an unknown one is refused
     const notate = (notation, type, base) => __types[type].scene(__spec(Object.assign({ type, notation }, base)))(__spec(Object.assign({ type, notation }, base)), __style({ preset: "clean" }), __guess).items;
     const uml = notate("uml", "erd", SAMPLES.erd);
@@ -891,6 +1099,18 @@ eval(src + "\nglobalThis.__h = handlers; globalThis.__resolve = resolveRefs; glo
     const right = __types.sitemap.scene()(__spec(Object.assign({ type: "sitemap", direction: "right" }, SAMPLES.sitemap)), __style({ preset: "clean" }), __guess).items;
     const xOf = (l) => right.find((it) => it.t === "rect" && it.name === l).x;
     assert.ok(xOf("Home") < xOf("Products") && xOf("Products") < xOf("List") && xOf("Products") === xOf("About"), "parents left, children right");
+  }
+
+  // a page deleted while it was open: the next one is watched all the same
+  {
+    const was = figma.currentPage, dead = { on() {}, off() { throw new Error("in off: The node does not exist"); } }, heard = [];
+    figma.currentPage = dead;
+    __watch();
+    dead.removed = true;
+    figma.currentPage = { on: (ev) => heard.push(ev), off() {} };
+    __watch();
+    assert.deepStrictEqual(heard, ["nodechange"]);
+    figma.currentPage = was;
   }
 
   console.log("ALL OK");

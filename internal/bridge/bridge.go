@@ -104,6 +104,10 @@ const maxMessageSize = 50 << 20
 // screenshot export pass a larger timeout.
 const DefaultTimeout = 15 * time.Second
 
+// hookTimeout bounds a command a plugin window's own request runs back in it:
+// drawing a whole web page there takes longer than any single tool call.
+const hookTimeout = 10 * time.Minute // ten pages at four widths are drawn in one go
+
 // maxPeerTimeout bounds the timeout a peer may request from the owner.
 const maxPeerTimeout = 10 * time.Minute
 
@@ -407,7 +411,7 @@ func (b *Bridge) readPlugin(pc *pluginConn) {
 						ref = file.Name
 					}
 					res := b.hook(ctx, file, req, func(command string, params any) (json.RawMessage, error) {
-						return b.CallFile(ctx, ref, command, params, DefaultTimeout)
+						return b.CallFile(ctx, ref, command, params, hookTimeout)
 					})
 					_ = pc.write(ctx, map[string]any{"checkpointResult": res})
 				}(f.Checkpoint)

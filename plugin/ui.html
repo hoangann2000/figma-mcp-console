@@ -2,14 +2,14 @@
   * { box-sizing: border-box; }
   :root {
     --bg: #ffffff; --fg: #141414; --muted: #737373; --line: #ededed; --soft: #f5f5f5; --card: #ffffff;
-    --ok: #1f9d57; --wait: #d98a00; --bad: #d93838; --bad-bg: #fdecec; --accent: #d9480f; --accent-bg: #fff1e7;
+    --ok: #1f9d57; --wait: #d98a00; --bad: #d93838; --bad-bg: #fdecec; --accent: #d9480f; --accent-bg: #fff1e7; --accent-fg: #fff;
     --track: #cfcfcf; --on: #141414; --on-fg: #ffffff; --sw-on: #1f9d57;
   }
   /* "dark" is set by applyTheme(): Figma's own theme (figma-dark on <html>,
      from showUI themeColors) unless the user picked one with the footer button. */
   .dark {
     --bg: #1e1e1e; --fg: #ededed; --muted: #8f8f8f; --line: #2f2f2f; --soft: #2b2b2b; --card: #252525;
-    --ok: #3ecf8e; --wait: #f5b041; --bad: #ff6b70; --bad-bg: rgba(255, 107, 112, 0.12); --accent: #ff9248; --accent-bg: rgba(255, 146, 72, 0.12);
+    --ok: #3ecf8e; --wait: #f5b041; --bad: #ff6b70; --bad-bg: rgba(255, 107, 112, 0.12); --accent: #ff9248; --accent-bg: rgba(255, 146, 72, 0.12); --accent-fg: #1a1a1a;
     --track: #4a4a4a; --on: #ededed; --on-fg: #171717; --sw-on: #2f9e69;
   }
   html, body { margin: 0; }
@@ -182,6 +182,78 @@
   .live::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
   .acts { display: flex; gap: 8px; }
   .acts .b { flex: 1; justify-content: center; padding-left: 6px; padding-right: 6px; white-space: nowrap; }
+  /* Import web: the address, then the widths to draw it at. */
+  .addr { position: relative; display: block; }
+  .addr svg { position: absolute; left: 12px; top: 12px; width: 16px; height: 16px; color: var(--muted); pointer-events: none; }
+  .addr .inp { width: 100%; height: 40px; border-radius: 12px; padding: 0 12px 0 36px; font-size: 13px; }
+  .addr:focus-within svg { color: var(--fg); }
+  .addr .inp { padding-right: 40px; }
+  .addr .pick { position: absolute; top: 6px; width: 28px; height: 28px; border: 0; border-radius: 8px; padding: 0; background: none; color: var(--muted); display: grid; place-items: center; cursor: pointer; }
+  .addr .pick svg { position: static; }
+  .addr .pick:hover { background: var(--soft); color: var(--fg); }
+  .addr .pick:focus-visible { outline: 2px solid var(--fg); outline-offset: -2px; }
+  #pick-file { right: 6px; }
+  #clear-file { right: 36px; }
+  .addr.has .inp { padding-right: 68px; }
+  #pane-web.over .addr .inp { outline: 2px dashed var(--accent); outline-offset: 2px; }
+  .row-h { font-size: 11px; font-weight: 500; color: var(--muted); margin: 14px 0 6px; }
+  .devs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; padding: 2px; border-radius: 10px; background: var(--soft); }
+  .dev { height: 30px; border: 0; border-radius: 8px; background: none; font: inherit; font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--muted); display: flex; align-items: center; justify-content: center; gap: 5px; cursor: pointer; transition: background 0.15s, color 0.15s; }
+  .dev svg { width: 14px; height: 14px; flex: none; }
+  .dev:hover { color: var(--fg); }
+  .dev:focus-visible { outline: 2px solid var(--fg); outline-offset: -2px; }
+  .dev[aria-pressed="true"] { background: var(--card); color: var(--accent); box-shadow: 0 1px 2px rgba(0,0,0,0.12); }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: 999px; font-size: 12px; color: var(--muted); cursor: pointer; user-select: none; transition: background 0.15s, color 0.15s, border-color 0.15s; }
+  .chip input { position: absolute; opacity: 0; pointer-events: none; }
+  .chip svg { width: 14px; height: 14px; }
+  .chip:hover { color: var(--fg); border-color: var(--muted); }
+  .chip:has(input:checked) { background: var(--accent-bg); border-color: var(--accent); color: var(--accent); }
+  .chip:has(input:focus-visible) { outline: 2px solid var(--fg); outline-offset: 1px; }
+  .ways { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 16px; }
+  .way { height: 38px; display: flex; align-items: center; justify-content: center; gap: 7px; font: inherit; font-size: 13px; font-weight: 600; color: var(--fg); border: 1px solid var(--line); border-radius: 10px; background: var(--card); cursor: pointer; white-space: nowrap; transition: background 0.15s, border-color 0.15s; }
+  .way > svg { width: 16px; height: 16px; flex: none; }
+  .way:hover:not(:disabled) { border-color: var(--muted); }
+  .way.pri { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+  .way.pri:hover:not(:disabled) { filter: brightness(1.08); border-color: var(--accent); }
+  .way:disabled { opacity: 0.55; cursor: default; }
+  .way:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+  #web-set.busy .devs, #web-set.busy .chips, #web-set.busy .addr { opacity: 0.5; pointer-events: none; }
+  /* The two ways to capture, one under the other: what each does is read before it is pressed. */
+  #web-msg { margin-top: 12px; font-size: 12.5px; overflow-wrap: anywhere; }
+  #web-msg:empty { display: none; }
+  #web-msg.bad { color: var(--bad); }
+  /* While a flow is recorded: its screens, in order, on a line. */
+  .rec-h { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+  .rec-h b { font-size: 13.5px; font-weight: 650; }
+  .rec-h::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--bad); animation: pulse 1.3s ease-in-out infinite; }
+  .rec-h.still::before { animation: none; background: var(--track); }
+  .rec-h .r { margin-left: auto; display: flex; align-items: center; gap: 5px; height: 28px; border: 1px solid var(--line); border-radius: 9px; background: var(--card); font: inherit; font-size: 12px; font-weight: 500; color: var(--fg); cursor: pointer; padding: 0 9px; white-space: nowrap; }
+  .rec-h .r svg { width: 13px; height: 13px; }
+  .rec-h .r:hover, .rec-h .r.sure { border-color: var(--bad); color: var(--bad); }
+  .rec-h .r.sure { background: var(--bad-bg); }
+  .film { list-style: none; margin: 0; padding: 0; max-height: 300px; overflow: auto; }
+  .film li { display: flex; align-items: center; gap: 10px; position: relative; padding: 0 0 12px 30px; }
+  .film li::before { content: attr(data-n); position: absolute; left: 0; top: 14px; width: 20px; height: 20px; border-radius: 50%; background: var(--fg); color: var(--bg); font-size: 11px; font-weight: 650; display: grid; place-items: center; z-index: 1; }
+  .film li::after { content: ""; position: absolute; left: 9px; top: 14px; height: calc(100% + 6px); border-left: 2px solid var(--line); }
+  .film li:last-child::after { display: none; }
+  .film img { width: 76px; height: 48px; object-fit: cover; object-position: top; border-radius: 7px; border: 1px solid var(--line); background: var(--soft); flex: none; }
+  .film div { flex: 1; min-width: 0; }
+  .film b, .film span { display: block; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .film b { font-weight: 600; }
+  .film span { color: var(--muted); font-size: 11.5px; margin-top: 1px; }
+  .film button { border: 0; background: none; font: inherit; font-size: 16px; line-height: 1; width: 24px; height: 24px; border-radius: 7px; color: var(--muted); cursor: pointer; flex: none; }
+  .film button:hover { background: var(--soft); color: var(--bad); }
+  .film .sub { padding-left: 52px; } /* a state of the screen it belongs to */
+  .film .sub::before { left: 22px; width: auto; min-width: 20px; padding: 0 5px; box-sizing: border-box; border-radius: 10px; background: var(--soft); color: var(--fg); }
+  .film .sub img { width: 56px; height: 36px; }
+  .film .now::before { background: var(--accent); }
+  .film .now img { border-color: var(--accent); }
+  .empty { border: 1.5px dashed var(--line); border-radius: 14px; padding: 18px 16px; text-align: center; color: var(--muted); font-size: 12.5px; margin-bottom: 12px; }
+  .rec-o { margin: 12px 0 8px; }
+  .rec-a { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .rec-a .b { justify-content: center; padding: 0 8px; }
+  @media (prefers-reduced-motion: reduce) { .rec-h::before { animation: none; } .dev:hover i { transform: none; } }
   .cols { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
   .col { text-align: center; font-size: 10.5px; color: var(--muted); line-height: 1.25; cursor: pointer; }
   .col input { display: block; width: 100%; height: 28px; border: 1px solid var(--line); border-radius: 7px; padding: 0; background: none; margin-bottom: 3px; cursor: pointer; }
@@ -203,6 +275,7 @@
     <div class="tabs" role="tablist">
       <button class="tab" role="tab" data-tab="main" aria-selected="true" data-t="tabMain"></button>
       <button class="tab" role="tab" data-tab="style" aria-selected="false" data-t="tabStyle"></button>
+      <button class="tab" role="tab" data-tab="web" aria-selected="false" data-t="tabWeb"></button>
     </div>
     <div class="sec" id="notice" hidden></div>
     <div class="pane" id="pane-main">
@@ -218,6 +291,36 @@
           <div class="card" id="activity"></div>
           <div class="more"><button class="b txt" id="act-clear" style="padding:0" data-t="clear"></button></div>
         </div>
+      </div>
+    </div>
+    <div class="pane" id="pane-web" hidden>
+      <div class="sec">
+        <div id="web-set">
+          <div class="addr"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="8" cy="8" r="6.3"/><path d="M1.700 8h12.600M8 1.700c4 4 4 8.600 0 12.600M8 1.700c-4 4-4 8.600 0 12.600"/></svg><input class="inp" id="web-url" type="text" inputmode="url" autocomplete="off" spellcheck="false" data-tt="webAddr"><button class="pick" id="clear-file" hidden data-tt="webClear"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4.500 4.500l7 7M11.500 4.500l-7 7"/></svg></button><button class="pick" id="pick-file" data-tt="webFileTip"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M1.700 3.500h4.300l1.500 1.700h6.800v7.800H1.700z"/></svg></button><input type="file" id="web-file" accept=".html,.htm,.css,.js,.png,.jpg,.jpeg,.gif,.svg,.webp,.avif,.woff,.woff2,.ttf,.otf" multiple hidden></div>
+          <div class="row-h" data-t="webSizes"></div>
+          <div class="devs" id="web-w" role="group" data-tt="webSizes">
+            <button class="dev" data-v="390" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 18h2"/></svg><span>390</span></button>
+            <button class="dev" data-v="768" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="3" width="15" height="18" rx="2.5"/><path d="M11 18h2"/></svg><span>768</span></button>
+            <button class="dev" data-v="1280" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="5" width="15" height="10.5" rx="1.8"/><path d="M2.5 19h19"/></svg><span>1280</span></button>
+            <button class="dev" data-v="1440" aria-pressed="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="4" width="19" height="12.5" rx="2"/><path d="M12 16.500v3.500M8.500 20h7"/></svg><span>1440</span></button>
+          </div>
+          <div class="row-h" data-t="webAlso"></div>
+          <div class="chips">
+            <label class="chip" data-tt="webCompTip"><input type="checkbox" id="web-comp"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.800 11.200 5 8 8.200 4.800 5zM8 7.800 11.200 11 8 14.200 4.800 11z"/></svg><span data-t="webComp"></span></label>
+          </div>
+          <div class="ways">
+            <button class="way pri" id="web-go" data-tt="webOneSub"><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6V3.5A1.5 1.5 0 0 1 3.5 2H6M12 2h2.5A1.5 1.5 0 0 1 16 3.5V6M16 12v2.5a1.5 1.5 0 0 1-1.5 1.5H12M6 16H3.5A1.5 1.5 0 0 1 2 14.5V12"/><circle cx="9" cy="9" r="2.5"/></svg><span data-t="webOne"></span></button>
+            <button class="way" id="web-rec"><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="3.5" cy="14" r="2"/><circle cx="14.5" cy="4" r="2"/><path d="M5.5 14H11a2.5 2.5 0 0 0 0-5H7a2.5 2.5 0 0 1 0-5h5.5"/></svg><span data-t="webFlow"></span></button>
+          </div>
+        </div>
+        <div id="web-live" hidden>
+          <div class="rec-h" id="rec-h"><b id="rec-t"></b><button class="r" id="rec-drop" data-tt="recDropTip"><svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3.500h10M5 3.500V2h4v1.500M3.200 3.500l.6 8.500h6.400l.6-8.500"/></svg><span id="rec-drop-t"></span></button></div>
+          <div class="empty" id="rec-none" data-t="recNone"></div>
+          <ol class="film" id="rec-film"></ol>
+          <div class="chips rec-o"><label class="chip" data-tt="webDiagTip"><input type="checkbox" id="web-diag" checked><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.800" y="2.500" width="4.500" height="4" rx="1"/><rect x="9.700" y="9.500" width="4.500" height="4" rx="1"/><path d="M4 6.500v3.500a1.500 1.500 0 0 0 1.500 1.500h4.200"/></svg><span data-t="webDiag"></span></label></div>
+          <div class="rec-a"><button class="b" id="rec-cap"></button><button class="b pri" id="rec-fin"></button></div>
+        </div>
+        <div id="web-msg" role="status"></div>
       </div>
     </div>
     <div class="pane" id="pane-style" hidden>
@@ -292,6 +395,18 @@
       saved: "Saved {d}", noCp: "No checkpoint yet", noChanges: " · no changes", added: "Added", removed: "Removed", changed: "Changed",
       firstOf: "First {a} of {b} changes.", showLayer: "Show this layer",
       aiActivity: "AI activity", actTitle: "Show or hide what the AI did in this file", nothing: "Nothing yet",
+      tabWeb: "Import web", webUrl: "URL or HTML file", webAddr: "Address of the page", webSizes: "Widths", webAlso: "Also draw", webComp: "Components", webCompTip: "Make components of the parts that repeat, in a Components frame", webDiag: "Flow diagram", webDiagTip: "A userflow diagram of the recorded screens and what was pressed between them, beside the frames", webClear: "Clear",
+      webOne: "Draw page", webOneSub: "Editable layers, one frame per width", webFlow: "Record flow", webFlowSub: "Use the site in Chrome at {w} and get its screens, joined by arrows",
+      webBusy: "Opening the page in Chrome and drawing it…", webDone: "Done: {n} frame(s)", webFlowDone: "Done: {n} screens, {l} links", webDoneC: " · {c} components", webDoneD: " · a flow diagram", webNotes: "{k} notes", webBad: "Type the address of a page first.", webFileTip: "Choose HTML files, with their CSS and pictures (or drop a folder here)", webDrop: "Drop a file or folder",
+      webNoHtml: "There is no .html file in it.", webTooBig: "Too big to send: keep it under 30 MB, pictures and fonts included.", webAlone: "If the pages use CSS or pictures of their own, choose them too, or drop the folder.", webPages: "{n} pages: {names}", webTooMany: "At most 10 pages at once.", webDoneMany: "Done: {p} pages, {n} frames",
+      webRecFile: "Record a flow needs a web address: a file is drawn with Draw page.", webReading: "Reading the files…",
+      webOffline: "Your AI client must be running: its server opens Chrome.", webRo: "Turn off Read-only below first: nothing can be drawn while it is on.",
+      webLogin: "This page needs a sign-in. Use Record a flow: you sign in yourself, then go to the page.",
+      webOld: "The connection is held by an older Figma MCP Console from another AI session, which cannot capture pages. Update it, or restart that session, then try again.",
+      recOpen: "Opening Chrome…", recOn: "Recording at {w}", recStill: "Chrome is closed: press Finish and draw", recDraw: "Drawing the flow…", recDrop: "Clear", recSure: "Clear all?", recDropTip: "Delete every step, close the recording Chrome and start over",
+      recPress: "Press “{x}”", recVia: "pressed “{x}”", recOut: "Leave out step",
+      recNone: "Use the site in Chrome as usual. Each screen you reach is added here by itself.",
+      recCap: "Capture now", recBusy: "Capturing…", recFin: "Finish and draw", recBarFin: "Finish", recBarN: "screens", recBarMove: "Drag to move", recLost: "Chrome was closed before anything was captured.",
       nRead: "{n} read", nEdit: "{n} edit", nBlocked: "{n} blocked", nFailed: "{n} failed", blockedBy: "Blocked by Read-only", edit: "Edit", clear: "Clear log",
       help: "Help", resize: "Drag to resize, double-click to fit", toLight: "Switch to light", toDark: "Switch to dark",
       styleNote: "New diagrams are drawn like this. Saved on this computer.", preset: "Preset", reset: "Reset options", customise: "Customise",
@@ -318,6 +433,18 @@
       saved: "Đã lưu {d}", noCp: "Chưa có mốc", noChanges: " · không đổi", added: "Thêm", removed: "Xoá", changed: "Đổi",
       firstOf: "{a} thay đổi đầu trong {b}.", showLayer: "Hiện layer này",
       aiActivity: "Hoạt động của AI", actTitle: "Hiện hoặc ẩn những gì AI đã làm trong file này", nothing: "Chưa có gì",
+      tabWeb: "Nhập từ web", webUrl: "URL hoặc file HTML", webAddr: "Địa chỉ trang", webSizes: "Bề rộng", webAlso: "Vẽ thêm", webComp: "Component", webCompTip: "Tạo component cho các phần lặp lại, đặt trong khung Components", webDiag: "Sơ đồ luồng", webDiagTip: "Sơ đồ Userflow của các màn đã ghi và nút đã bấm để đi giữa chúng, đặt cạnh các frame", webClear: "Xoá",
+      webOne: "Vẽ trang", webOneSub: "Layer sửa được, mỗi cỡ một frame", webFlow: "Ghi luồng", webFlowSub: "Dùng web trong Chrome cỡ {w}, nhận các màn nối bằng mũi tên",
+      webBusy: "Đang mở trang trong Chrome và vẽ…", webDone: "Xong: {n} frame", webFlowDone: "Xong: {n} màn, {l} link", webDoneC: " · {c} component", webDoneD: " · sơ đồ luồng", webNotes: "{k} lưu ý", webBad: "Nhập địa chỉ trang trước đã.", webFileTip: "Chọn file HTML, kèm CSS và ảnh của chúng (hoặc thả cả thư mục vào đây)", webDrop: "Thả file hoặc thư mục",
+      webNoHtml: "Không có file .html nào trong đó.", webTooBig: "Quá lớn để gửi: giữ dưới 30 MB, tính cả ảnh và font.", webAlone: "Nếu trang dùng CSS hay ảnh riêng, hãy chọn kèm, hoặc thả cả thư mục.", webPages: "{n} trang: {names}", webTooMany: "Tối đa 10 trang một lần.", webDoneMany: "Xong: {p} trang, {n} frame",
+      webRecFile: "Ghi luồng cần địa chỉ web: file thì dùng Vẽ trang.", webReading: "Đang đọc các file…",
+      webOffline: "Cần AI client đang chạy: server của nó mở Chrome.", webRo: "Tắt Chỉ đọc ở bên dưới trước: đang bật thì không vẽ được.",
+      webLogin: "Trang này cần đăng nhập. Dùng Ghi một luồng: bạn tự đăng nhập rồi vào trang cần lấy.",
+      webOld: "Kết nối đang do một Figma MCP Console bản cũ của phiên AI khác giữ, bản đó chưa chụp được trang. Cập nhật nó, hoặc khởi động lại phiên đó, rồi thử lại.",
+      recOpen: "Đang mở Chrome…", recOn: "Đang ghi ở cỡ {w}", recStill: "Chrome đã đóng: bấm Xong, vẽ luồng để vẽ", recDraw: "Đang vẽ luồng…", recDrop: "Xoá hết", recSure: "Xoá thật?", recDropTip: "Xoá mọi bước, đóng Chrome đang ghi và làm lại từ đầu",
+      recPress: "Bấm “{x}”", recVia: "bấm “{x}”", recOut: "Bỏ bước",
+      recNone: "Cứ dùng web trong Chrome như bình thường. Đi tới màn nào, màn đó tự thêm vào đây.",
+      recCap: "Chụp thêm", recBusy: "Đang chụp…", recFin: "Xong, vẽ luồng", recBarFin: "Xong", recBarN: "màn", recBarMove: "Kéo để di chuyển", recLost: "Chrome bị đóng khi chưa chụp màn nào.",
       nRead: "{n} đọc", nEdit: "{n} sửa", nBlocked: "{n} bị chặn", nFailed: "{n} lỗi", blockedBy: "Bị Chỉ đọc chặn", edit: "Sửa", clear: "Xoá nhật ký",
       help: "Trợ giúp", resize: "Kéo để đổi cỡ, bấm đúp để vừa nội dung", toLight: "Chuyển sang sáng", toDark: "Chuyển sang tối",
       styleNote: "Sơ đồ mới sẽ vẽ như thế này. Lưu trên máy này.", preset: "Mẫu", reset: "Bỏ tuỳ chỉnh", customise: "Tuỳ chỉnh",
@@ -343,6 +470,8 @@
     document.querySelectorAll("[data-t]").forEach((el) => (el.textContent = t(el.dataset.t)));
     document.querySelectorAll("[data-tt]").forEach((el) => { el.title = t(el.dataset.tt); el.setAttribute("aria-label", el.title); });
     document.querySelectorAll("[data-lang]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.lang === lang)));
+    $("web-url").placeholder = t("webUrl");
+    drawWeb();
     drawSelection();
     drawCheckpoint();
     renderActivity();
@@ -433,6 +562,7 @@
       paint();
       cp = { id: null };
       syncCheckpoint();
+      if (rec) recAsk("record_status");
     };
     sock.onmessage = (e) => {
       const msg = JSON.parse(e.data);
@@ -463,6 +593,7 @@
         working = null;
         behind = null;
         drawCheckpoint();
+        webLost();
         paint();
         schedule();
       }
@@ -533,7 +664,240 @@
     askCheckpoint("status");
   }
 
+  // ---- import web: the server opens the page in Chrome; the plugin draws what comes back ----
+  // It rides the checkpoint channel, the one way this window asks the server for something.
+  let rec = null; // the flow being recorded, as the server last told it: { state, width, busy, total, screens }
+  let webMsg = null; // [text key or plain text, its values, is it an error]: kept to say it again in the other language
+  let recSure = false, recTimer = null, recDrawn = "";
+  const recPics = {}; // the screens' small pictures, each sent once
+  const webWidths = () => [...$("web-w").querySelectorAll('[aria-pressed="true"]')].map((b) => +b.dataset.v);
+  const webAsk = (req) => ws && ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ checkpoint: req }));
+  function webSay(key, vars, bad) {
+    $("web-msg").title = "";
+    webMsg = key ? [key, vars, bad] : null;
+    drawWeb();
+  }
+  function drawWeb() {
+    $("web-set").hidden = !!rec;
+    $("web-live").hidden = !rec;
+    $("web-rec").title = t("webFlowSub", { w: Math.max(...webWidths()) });
+    $("web-msg").textContent = webMsg ? t(webMsg[0], webMsg[1]) : "";
+    $("web-msg").className = webMsg && webMsg[2] ? "bad" : "";
+    if (rec) {
+      const live = rec.state === "recording", drawing = rec.state === "drawing" || rec.state === "ready";
+      $("rec-h").classList.toggle("still", !live);
+      $("rec-t").textContent = rec.state === "opening" ? t("recOpen") : drawing ? t("recDraw") : live ? t("recOn", { w: rec.width }) : t("recStill");
+      $("rec-drop-t").textContent = t(recSure ? "recSure" : "recDrop");
+      $("rec-drop").classList.toggle("sure", recSure);
+      $("rec-none").hidden = rec.screens.length > 0;
+      $("rec-cap").textContent = t(rec.busy ? "recBusy" : "recCap");
+      $("rec-cap").disabled = !live || rec.busy;
+      $("rec-fin").textContent = t("recFin");
+      $("rec-fin").disabled = drawing || rec.busy || !rec.screens.length;
+      const film = $("rec-film"), grew = film.children.length < rec.screens.length;
+      film.replaceChildren(...rec.screens.map((sc, i) => {
+        const li = document.createElement("li"), img = document.createElement("img"), words = document.createElement("div"), name = document.createElement("b"), x = document.createElement("button");
+        li.dataset.n = sc.no || i + 1;
+        li.className = (sc.now && live ? "now " : "") + (/\./.test(sc.no) ? "sub" : "");
+        img.alt = "";
+        if (recPics[sc.pic]) img.src = "data:image/jpeg;base64," + recPics[sc.pic];
+        name.textContent = sc.title || "–";
+        words.append(name);
+        if (sc.via) { const via = document.createElement("span"); via.textContent = t("recVia", { x: sc.via }); words.append(via); }
+        x.textContent = "×";
+        x.title = t("recOut");
+        x.setAttribute("aria-label", x.title + " " + (i + 1));
+        x.hidden = drawing;
+        x.onclick = () => webAsk({ op: "record_remove", id: sc.id, have: Object.keys(recPics) });
+        li.append(img, words, x);
+        return li;
+      }));
+      if (grew) film.scrollTop = film.scrollHeight;
+    }
+    fit();
+  }
+  // A recorded flow is drawn with a userflow diagram beside it, or not.
+  const webLook = () => ({ diagram: $("web-diag").checked });
+  // While a page is read and drawn, what it was asked with stays as it is to be seen: nothing here can be changed.
+  function webBusy(on) {
+    $("web-set").classList.toggle("busy", on);
+    for (const el of $("web-set").querySelectorAll("button, input")) el.disabled = on;
+  }
+  $("web-w").addEventListener("click", (e) => { // several sizes at once, never none
+    const b = e.target.closest("button");
+    if (!b) return;
+    const on = b.getAttribute("aria-pressed") === "true";
+    if (!on || webWidths().length > 1) b.setAttribute("aria-pressed", String(!on));
+    drawWeb();
+  });
+  // An HTML file chosen or dropped, with what lies beside it: sent to the server, which opens it from a folder of its own.
+  let webFiles = null; // { entries, files: { path: base64 } }
+  const WEB_EXT = /\.(html?|css|m?js|json|png|jpe?g|gif|svg|webp|avif|ico|bmp|woff2?|ttf|otf|eot|mp4|webm)$/i, WEB_MAX = 30 << 20;
+  async function webTake(list) {
+    list = list.filter((f) => WEB_EXT.test(f.path) && !/(^|\/)(node_modules|\.git)\//.test(f.path));
+    // Every page is drawn, beside the one before.
+    const pages = list.filter((f) => /\.html?$/i.test(f.path)).map((f) => f.path).sort();
+    if (!pages.length) return webSay("webNoHtml", {}, true);
+    if (pages.length > 10) return webSay("webTooMany", {}, true);
+    if (list.reduce((n, f) => n + f.file.size, 0) > WEB_MAX) return webSay("webTooBig", {}, true);
+    webSay("webReading");
+    const files = {};
+    await Promise.all(list.map((f) => new Promise((done) => {
+      const r = new FileReader();
+      r.onload = () => { files[f.path] = String(r.result).replace(/^data:[^,]*,/, ""); done(); };
+      r.onerror = done;
+      r.readAsDataURL(f.file);
+    })));
+    webFiles = { entries: pages, files };
+    webClearable();
+    const names = pages.map((p) => p.split("/").pop()), more = list.length - pages.length;
+    $("web-url").value = (pages.length > 1 ? t("webPages", { n: pages.length, names: names.join(", ") }) : names[0]) + (more ? "  +" + more : "");
+    webSay(more ? null : "webAlone");
+  }
+  $("pick-file").onclick = () => $("web-file").click();
+  $("web-file").onchange = (e) => {
+    webTake([...e.target.files].map((file) => ({ path: file.webkitRelativePath || file.name, file })));
+    e.target.value = "";
+  };
+  // Files chosen: the field shows their names, and an × takes them away again.
+  // The × shows whenever the field holds something: files chosen, or an address typed or pasted.
+  function webClearable() {
+    const on = !!$("web-url").value;
+    $("clear-file").hidden = !on;
+    $("web-url").closest(".addr").classList.toggle("has", on);
+  }
+  $("clear-file").onclick = () => { webFiles = null; $("web-url").value = ""; webClearable(); webSay(null); $("web-url").focus(); };
+  // Editing the names of files chosen lets go of them all at once: Backspace empties the field, typing or pasting
+  // starts an address.
+  $("web-url").addEventListener("input", (e) => {
+    if (webFiles) { webFiles = null; $("web-url").value = e.data || ""; }
+    webClearable();
+  });
+  // A drop brings files, or a folder with all that is in it.
+  const pane = $("pane-web");
+  pane.addEventListener("dragover", (e) => {
+    if ($("web-set").classList.contains("busy") || rec || ![...e.dataTransfer.types].includes("Files")) return;
+    e.preventDefault();
+    pane.classList.add("over");
+    $("web-url").placeholder = t("webDrop");
+  });
+  const leave = () => { pane.classList.remove("over"); $("web-url").placeholder = t("webUrl"); };
+  pane.addEventListener("dragleave", (e) => { if (!pane.contains(e.relatedTarget)) leave(); });
+  pane.addEventListener("drop", async (e) => {
+    if (rec || $("web-set").classList.contains("busy")) return e.preventDefault();
+    e.preventDefault();
+    leave();
+    const entries = [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+    const out = [];
+    const walk = async (en) => {
+      if (en.isFile) return out.push({ path: en.fullPath.replace(/^\//, ""), file: await new Promise((ok, no) => en.file(ok, no)) });
+      const r = en.createReader();
+      for (let batch; (batch = await new Promise((ok, no) => r.readEntries(ok, no))).length; ) for (const k of batch) await walk(k);
+    };
+    try { for (const en of entries) await walk(en); } catch (err) {}
+    webTake(out.length ? out : [...e.dataTransfer.files].map((file) => ({ path: file.name, file })));
+  });
+  // The address typed, or null once what stands in the way has been said.
+  function webReady() {
+    const url = webFiles ? webFiles.entries[0] : $("web-url").value.trim();
+    const no = !url ? "webBad" : !ws || ws.readyState !== WebSocket.OPEN ? "webOffline" : $("readonly").getAttribute("aria-checked") === "true" ? "webRo" : null;
+    if (no) webSay(no, {}, true);
+    return no ? null : url;
+  }
+  $("web-go").onclick = () => {
+    const url = webReady();
+    if (!url) return;
+    webBusy(true);
+    webSay("webBusy");
+    webAsk(webFiles ? { op: "import_web", files: webFiles.files, entries: webFiles.entries, widths: webWidths(), components: $("web-comp").checked } : { op: "import_web", url, widths: webWidths(), components: $("web-comp").checked });
+  };
+  $("web-url").onkeydown = (e) => { if (e.key === "Enter" && !$("web-go").disabled) $("web-go").click(); };
+  $("web-rec").onclick = () => {
+    if (webFiles) return webSay("webRecFile", {}, true);
+    const url = webReady();
+    if (!url) return;
+    rec = { state: "opening", screens: [] };
+    recDrawn = "";
+    for (const k in recPics) delete recPics[k];
+    webSay(null);
+    webAsk({ op: "record_start", url, width: Math.max(...webWidths()), text: { capture: t("recCap"), finish: t("recBarFin"), press: t("recPress"), screens: t("recBarN"), move: t("recBarMove") } });
+  };
+  $("rec-cap").onclick = () => { rec.busy = true; recDrawn = ""; webSay(null); recAsk("record_capture"); };
+  $("rec-fin").onclick = () => { rec.state = "drawing"; webSay(null); recAsk("record_finish"); };
+  $("rec-drop").onclick = () => { // asked twice once there is something to lose
+    if (rec.screens.length && !recSure) {
+      recSure = true;
+      setTimeout(() => { recSure = false; drawWeb(); }, 3000);
+      return drawWeb();
+    }
+    recSure = false;
+    recAsk("record_cancel");
+    // Cleared here at once, whatever the server is stuck on.
+    rec = null;
+    recDrawn = "";
+    webSay(null);
+  };
+  // Finishing, however it is asked for (here, in Chrome, by closing it), draws components only if the box is ticked.
+  const recAsk = (op) => webAsk({ op, have: Object.keys(recPics), components: $("web-comp").checked, look: webLook() });
+  // The recording goes on in Chrome: ask how it is going every second while there is one.
+  function recPoll() {
+    clearTimeout(recTimer);
+    if (rec) recTimer = setTimeout(() => { if (rec && rec.state !== "opening" && rec.state !== "drawing") recAsk("record_status"); recPoll(); }, 1000);
+  }
+  function onRecord(r) {
+    // Only asked whether one was going on, when the tab was opened. One that is may carry an error: its drawing failed.
+    if (!rec && r.error && (!r.state || r.state === "idle")) return;
+    if (r.op === "record_cancel" && rec && rec.state === "opening") return; // the one before: another was started since
+    if (r.error && /checkpoint/i.test(r.error)) { rec = null; return webSay("webOld", {}, true); }
+    if (r.result) { rec = null; return webDrawn(r.result); }
+    // An answer sent before Finish was pressed must not bring the buttons back.
+    if (rec && rec.state === "drawing" && r.op !== "record_finish" && r.op !== "record_cancel") return;
+    const screens = r.screens || [];
+    if (r.state === "idle" || (r.state === "stopped" && !screens.length)) {
+      const lost = r.state === "stopped";
+      if (lost) recAsk("record_cancel");
+      rec = null;
+      return r.error ? webSay(r.error, {}, true) : lost ? webSay("recLost", {}, true) : drawWeb();
+    }
+    for (const sc of screens) if (sc.thumb) { recPics[sc.pic] = sc.thumb; delete sc.thumb; }
+    rec = { state: r.state, width: r.width, busy: r.busy, screens };
+    if (r.error) webMsg = [r.error, {}, true];
+    if (r.state === "ready") { // Finish was pressed in Chrome
+      rec.state = "drawing";
+      recAsk("record_finish");
+    }
+    // Drawn only when something changed: a list rebuilt every second would drop the button being pressed.
+    const now = JSON.stringify([rec, webMsg]);
+    if (now !== recDrawn) drawWeb();
+    recDrawn = now;
+    recPoll();
+  }
+  // The connection dropped: no answer is coming for what was asked. A recording is asked about again once it is back.
+  function webLost() {
+    if ($("web-go").disabled) { webBusy(false); webSay("webOffline", {}, true); }
+    if (rec) { rec.state = "stopped"; drawWeb(); }
+  }
+  function webDrawn(out) {
+    try { out = typeof out === "string" ? JSON.parse(out) : out; } catch (e) {}
+    const n = (out.frames || []).length, c = out.components || 0;
+    const text = (out.flowLinks !== undefined ? t("webFlowDone", { n, l: out.flowLinks }) : out.pages > 1 ? t("webDoneMany", { p: out.pages, n }) : t("webDone", { n }))
+      + (c ? t("webDoneC", { c }) : "") + (out.diagram ? t("webDoneD") : "");
+    // One short line; what was left out or replaced is a note, read under the pointer.
+    const notes = out.warnings || [];
+    webSay(text + (notes.length ? " · " + t("webNotes", { k: notes.length }) : ""));
+    $("web-msg").title = notes.join("\n");
+  }
+  function onWebResult(r) {
+    webBusy(false);
+    if (r.login) return webSay("webLogin", {}, true);
+    // A server from before Import web answers the request as a checkpoint: say what to do instead of its message.
+    if (r.error) return webSay(/checkpoint/i.test(r.error) ? "webOld" : r.error, {}, true);
+    webDrawn(r.result);
+  }
+
   function onCheckpointResult(r) {
+    if (r.op === "import_web") return onWebResult(r);
+    if (/^record_/.test(r.op)) return onRecord(r);
     if (r.node_id !== cp.id) return; // the selection moved on
     cp.busy = null;
     cp.error = r.error || null;
@@ -616,7 +980,7 @@
   function fit() {
     requestAnimationFrame(() => {
       // Let the content take its own height for a moment, read it, and put the column layout back.
-      const root = document.documentElement, kept = ["pane-main", "pane-style", "activity"].map((id) => [$(id), $(id).scrollTop]);
+      const root = document.documentElement, kept = ["pane-main", "pane-style", "pane-web", "activity"].map((id) => [$(id), $(id).scrollTop]);
       root.classList.add("measure");
       const h = Math.ceil($("app").getBoundingClientRect().bottom); // rounded up: half a pixel short shows a scrollbar
       root.classList.remove("measure");
@@ -787,6 +1151,8 @@
     document.querySelectorAll(".tab").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === tab)));
     $("pane-main").hidden = tab !== "main";
     $("pane-style").hidden = tab !== "style";
+    $("pane-web").hidden = tab !== "web";
+    if (tab === "web" && !rec) recAsk("record_status"); // one may be going on since before this window was opened
     if (tab === "style" && !style.presets) { askStyle({ get: true }); askStyle({ fonts: true }); }
     fit();
   }
@@ -1051,6 +1417,7 @@
 
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && !ws) connect();
+    if (!document.hidden && rec && rec.state === "recording") recAsk("record_status"); // timers slow down while hidden
   });
 
   connect();

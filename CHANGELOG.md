@@ -12,6 +12,87 @@ Re-import the Figma plugin: protocol 6 → 7.
 
 ### Added
 
+- **Clone a web page** (`import_web`, and the plugin's new **Import web**
+  tab):
+  a page is opened in the Chrome installed on this computer, headless, at
+  each width asked for (390, 768, 1280, 1440…), and drawn as editable layers: frames with fills, gradients, borders, corners
+  and shadows; text in the nearest installed font (missing ones listed);
+  pictures, SVG icons and form fields. Auto layout is used only where it puts
+  every child exactly where the browser did, and then behaves like the page:
+  a button hugs its words, a full-width child fills, a flex-grow child grows,
+  space-between and centred rows stay so when resized, and positioned
+  children (badges, glows) stay where they are, out of the flow. Parts that
+  repeat (buttons, menu items, cards, icons) become components in a
+  "Components" frame beside the page; every use is an instance with its own
+  words and pictures, and a card made of buttons holds button instances.
+  Components of one kind (the same button in two looks or sizes, the same
+  icon in two colours) are variants of one set, named by what differs:
+  Style (Filled Grey, Outline Blue, Gradient…), Size (Small, Large…) and
+  Breakpoint. Links open their address in Present; a link or button that
+  changes under the pointer (read with a forced :hover, past its
+  transition) gets a State=Hover variant, shown while the pointer is on it.
+  A canvas or video is photographed alone, so words over it are not drawn
+  twice; a sharp ring shadow (0 0 0 1px) is drawn as the border it stands
+  for; and a page font replaced by a stand-in further down its stack is named
+  in the warnings. Layers are named after what
+  they are (Button · Log in, Input · Email), not after generated classes. No
+  AI work: the plugin's button runs it on its own. A page that sends its
+  visitor to a sign-in, or shows a password form in place of its content,
+  is not drawn: the tab, or the call, says it needs a sign-in (a /login or
+  /signup page asked for by name is drawn). Blend modes and tiled textures
+  are kept; parts wholly outside the page (other carousel slides, closed
+  menus) and screen-reader-only text are left out. Pictures in formats Figma cannot open
+  (WebP, AVIF) are converted by Chrome; pictures come from what the page
+  itself loaded, so image hosts that refuse a second download still work.
+  Sprites, `image-set()` backgrounds and drawn `::before`/`::after` (ticks,
+  arrows) are photographed, and an address can be typed without `http://`.
+  A closed `<details>` shows its question alone. A site's own name for a known
+  font (`Shopify-Inter`, Next.js's `__Roboto_Mono_…`) finds that font, and a
+  font that stands in for another keeps each line's length.
+  Round gradients, colours that fade to nothing, icons from a sprite and the
+  words inside web components are drawn as the page shows them.
+  HTML files on your computer can be imported: type a path, choose up to 10
+  pages with their CSS and pictures, or drop them or their folder on the tab;
+  all are read side by side and drawn in one go, side by side.
+- Import web: a link to another page drawn in the same go leads to its frame in
+  Present; other links open their address, with or without components. A
+  userflow diagram of the pages (or of a recorded flow) can be drawn under
+  them. An × clears the field. The tab is laid out more compactly.
+- **An AI can walk a flow itself** (`record_flow`): it opens the site in the
+  Record a flow window, is told what can be pressed on each page, presses
+  and types there by number, and the flow is drawn as when a person records
+  it. It never types a password (you sign in yourself in the window), and is
+  told not to press what saves, sends or deletes unless asked.
+- Record a flow: the screens are laid out in one row in the order reached,
+  their states under them, the arrows in the gaps and above the row; a long
+  page no longer pushes the rest far down. Closing Chrome keeps what was
+  captured, drawn when Finish and draw is pressed.
+- Record a flow: a page's style sheets keep their order in the copy read
+  from, so @layers (Tailwind with Ant Design) cascade as on the page: fields
+  and buttons keep their borders and rounded corners.
+- Import web: what is fixed on the screen (a sticky chat button, a side bar)
+  is fixed when scrolling in Present, as on the page. The flow diagram is an
+  option of Record a flow only; Draw page offers components alone. A diagram's
+  frame is as wide as its title.
+- Import web: an icon cut out by a CSS mask is photographed, not drawn as a
+  solid square.
+- Record a flow: the bar in Chrome shows a recording dot and the count, its
+  buttons have icons, and it can be dragged out of the way by its left end. Components of repeated parts are made
+  only when the tab's checkbox asks for them (the AI tool still makes them by
+  default).
+- **Record a flow** (the plugin's **Import web** tab): opens a Chrome window
+  you drive yourself, so pages behind a sign-in, open menus and dialogs can be
+  captured too. Just use the site: each screen you reach is added by itself
+  once it has loaded, typing updates the screen you type on, and coming back to
+  a screen links to it instead of adding it twice. The page is copied and read
+  in a hidden Chrome, so the one you are using does not flicker. Leave out the steps you do
+  not want, or press Capture (Alt+S) for what only shows under the pointer.
+  Finish draws a flow on a page of its own: the way on runs right, another way
+  starts a row below, and a menu, dialog or error stands under the screen it
+  belongs to (02.1, 02.2). What you pressed has an arrow that says so to the
+  screen it led to, and is linked to it, ready for Present. The window has a profile of its own,
+  deleted when the recording ends: nothing is read from your own Chrome, and
+  no sign-in is kept.
 - ERD: a cardinality label such as `1 : N` or `0..1 : 1..N` is drawn as
   crow's feet at the two ends of the line; any further words stay written.
 - State and ERD diagrams: drag a box and the lines that meet it are redrawn to

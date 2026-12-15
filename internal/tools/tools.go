@@ -826,7 +826,9 @@ func connectedFile(ctx context.Context, b *bridge.Router, ref string) (bridge.Fi
 
 // Register adds all Figma tools to the MCP server.
 func Register(s *mcp.Server, b *bridge.Router) {
-	b.SetPluginHook(checkpointHook)
+	b.SetPluginHook(pluginHook)
+	registerWeb(s, b)
+	registerFlow(s, b)
 	// list_files is answered by the bridge itself, not a plugin.
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "list_files",

@@ -12,7 +12,9 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -58,9 +60,18 @@ func main() {
 		for range time.Tick(5 * time.Second) {
 			if os.Getppid() != ppid {
 				log.Print("mcp client exited, shutting down")
+				tools.StopRecording()
 				os.Exit(0)
 			}
 		}
+	}()
+
+	go func() {
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+		<-sig
+		tools.StopRecording()
+		os.Exit(0)
 	}()
 
 	project := ""
@@ -79,7 +90,9 @@ func main() {
 	go r.Run()
 	tools.RegisterPrompts(server)
 
-	if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
+	err := server.Run(context.Background(), &mcp.StdioTransport{})
+	tools.StopRecording()
+	if err != nil {
 		log.Fatalf("mcp server stopped: %v", err)
 	}
 }

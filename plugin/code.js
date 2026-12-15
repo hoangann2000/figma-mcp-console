@@ -1287,13 +1287,14 @@ async function drawDiagram(frame, spec) {
     edges.map((e, i) => ({ from: e.from, to: e.to, labelW: labels[i] ? labels[i].width : 0, labelH: labels[i] ? labels[i].height : 0 })),
     S.gap, down,
   );
-  let top = PAD;
+  let top = PAD, titleW = 0;
   if (title) {
     const t = text(title, fonts.title, px(18), S.title);
     frame.appendChild(t);
     t.x = PAD;
     t.y = PAD;
     top += t.height + 24;
+    titleW = t.width;
   }
   made.forEach((f, i) => { f.x = PAD + lay.boxes[i].x; f.y = top + lay.boxes[i].y; });
   const lines = [];
@@ -1318,7 +1319,7 @@ async function drawDiagram(frame, spec) {
     lines.push(v);
     if (labels[i]) { labels[i].x = PAD + lay.edges[i].label.x; labels[i].y = top + lay.edges[i].label.y; }
   }
-  frame.resize(Math.max(lay.width, 1) + 2 * PAD, lay.height + top + PAD);
+  frame.resize(Math.max(lay.width, titleW, 1) + 2 * PAD, lay.height + top + PAD); // a long title is not cut off
   // What connects to what, kept on the frame: the layers alone do not say it.
   frame.setPluginData("diagram", JSON.stringify({
     type: spec.type, title, style: spec.style, direction: spec.direction,
@@ -2515,6 +2516,791 @@ function modelWarnings(type, nodes, edges) {
   return w;
 }
 
+// ---------- web → Figma ----------
+
+// The auto layout that puts children exactly where the browser did, worked out from where they are: their order
+// along the flow, one gap between all of them, and one alignment across it. null when no auto layout would: the
+// children then keep their own places. boxes are the children's boxes in the frame, in order (abs: taken out of the
+// flow; fill: may stretch across; grow: grows along); dir is the CSS flex direction ("" for a block, which stacks
+// downwards, or sits in a row). css is the box's own: pad (inside the border, top right bottom left), justify, and
+// one (a single child is enough: the box draws something around it).
+// Where the page's padding and justify-content put the children where they are, those are used, so the frame
+// keeps behaving like the page when it is edited: it hugs what it holds, children fill across or grow along.
+function webLayout(boxes, W, H, dir, css) {
+  css = css || {};
+  const flow = boxes.map((b, i) => Object.assign({ i }, b)).filter((b) => !b.abs), pad = css.pad || [0, 0, 0, 0];
+  if (/reverse/.test(dir) || flow.length < (css.one ? 1 : 2)) return null;
+  const near = (a, b) => Math.abs(a - b) <= 1, same = (list) => list.every((v) => near(v, list[0]));
+  const r = (v) => Math.max(0, Math.round(v * 100) / 100);
+  const along = (row) => {
+    const A = row ? "x" : "y", AL = row ? "w" : "h", C = row ? "y" : "x", CL = row ? "h" : "w", size = row ? W : H, cross = row ? H : W;
+    const [pS, pE] = row ? [pad[3], pad[1]] : [pad[0], pad[2]];
+    const gaps = flow.slice(1).map((b, i) => b[A] - (flow[i][A] + flow[i][AL]));
+    if (gaps.some((g) => g < -0.5 || Math.abs(g - gaps[0]) > 1)) return null;
+    const gap = gaps.length ? gaps.reduce((a, b) => a + b, 0) / gaps.length : 0;
+    const last = flow[flow.length - 1], start = flow[0][A], end = size - (last[A] + last[AL]);
+    if (start < -0.5 || end < -0.5) return null;
+    const grow = flow.filter((b) => b.grow).map((b) => b.i);
+    // The page's padding and justify-content choose how the main axis behaves; the padding itself is always where the
+    // children are, so nothing moves by the rounding between the two. A growing child needs the end kept too.
+    let justify = "MIN", padS = start, padE = grow.length ? end : 0, hugMain = false;
+    if (/space-between/.test(css.justify) && flow.length > 1 && near(start, pS) && near(end, pE)) [justify, padE] = ["SPACE_BETWEEN", end];
+    else if (near(start, pS) && near(end, pE)) [padE, hugMain] = [end, !grow.length];
+    else if (/center/.test(css.justify) && !grow.length && start >= pS - 0.5 && near(start - pS, end - pE)) [justify, padS, padE] = ["CENTER", pS, pE];
+    else if (/end/.test(css.justify) && !grow.length && start >= pS - 0.5 && near(end, pE)) [justify, padS, padE] = ["MAX", Math.min(start, pS), end];
+    const starts = flow.map((b) => b[C]), ends = flow.map((b) => cross - b[C] - b[CL]), mids = flow.map((b) => b[C] + b[CL] / 2 - cross / 2);
+    let align, before, after;
+    // Centred when every child sits in the middle (it stays there when one changes height), else by their starts or ends.
+    if (same(mids) && Math.abs(mids[0]) <= 1) { align = "CENTER"; before = after = Math.max(0, Math.min(...starts, ...ends)); }
+    else if (same(starts) && starts[0] >= -0.5) [align, before, after] = ["MIN", starts[0], Math.max(0, Math.min(...ends))];
+    else if (same(ends) && ends[0] >= -0.5) [align, before, after] = ["MAX", Math.max(0, Math.min(...starts)), ends[0]];
+    else return null;
+    // Across: a frame or wrapping text as wide (tall) as the room is filling it; otherwise the frame may hug.
+    const fill = flow.filter((b) => b.fill && near(b[CL], cross - before - after) && near(b[C], before)).map((b) => b.i);
+    const hugCross = !fill.length && near(cross, Math.max(...flow.map((b) => b[CL])) + before + after);
+    const [top, rgt, bot, lft] = row ? [before, padE, after, padS] : [padS, after, padE, before];
+    return { mode: row ? "HORIZONTAL" : "VERTICAL", gap: r(gap), top: r(top), right: r(rgt), bottom: r(bot), left: r(lft), align, justify, hugMain, hugCross, fill, grow };
+  };
+  return along(dir === "row") || (dir === "" ? along(true) : null);
+}
+
+// Linear gradient from a CSS angle (0deg points up, 90deg right) as Figma's transform from the box to the gradient,
+// which runs along x: the CSS gradient line through the centre, as long as a unit box's projection on it.
+function webGradientTransform(deg) {
+  const a = (deg * Math.PI) / 180, s = Math.sin(a), c = Math.cos(a), L = Math.abs(s) + Math.abs(c);
+  return [[s / L, -c / L, 0.5 - (0.5 * (s - c)) / L], [c / L, s / L, 0.5 - (0.5 * (c + s)) / L]];
+}
+
+// A captured gradient as a fill. Figma's round one is centred in its unit box and reaches its sides.
+function webGradient(g) {
+  const r = g.radial, stops = g.stops.map((t) => ({ position: Math.min(1, Math.max(0, t.at)), color: { r: t.c[0] / 255, g: t.c[1] / 255, b: t.c[2] / 255, a: t.c[3] } }));
+  if (!r) return { type: "GRADIENT_LINEAR", gradientTransform: webGradientTransform(g.angle), gradientStops: stops };
+  const [cx, cy, rx, ry] = r;
+  return { type: "GRADIENT_RADIAL", gradientTransform: [[0.5 / rx, 0, 0.5 - (0.5 * cx) / rx], [0, 0.5 / ry, 0.5 - (0.5 * cy) / ry]], gradientStops: stops };
+}
+
+const WEB_WEIGHTS = { 100: ["Thin", "Hairline"], 200: ["ExtraLight", "Extra Light", "UltraLight"], 300: ["Light"], 400: ["Regular", "Normal", "Book", "Roman"], 500: ["Medium"],
+  600: ["SemiBold", "Semi Bold", "DemiBold", "Demi Bold"], 700: ["Bold"], 800: ["ExtraBold", "Extra Bold", "UltraBold"], 900: ["Black", "Heavy"] };
+const WEB_GENERIC = { "sans-serif": "Inter", "system-ui": "Inter", "-apple-system": "Inter", blinkmacsystemfont: "Inter", "ui-sans-serif": "Inter", "segoe ui": "Inter", serif: "Georgia", "ui-serif": "Georgia", monospace: "Roboto Mono", "ui-monospace": "Roboto Mono" };
+
+// The font Figma has that is nearest the page's: the first family of the stack this computer has, the style nearest
+// the weight. fonts maps a lower-case family to [its name, its styles].
+function webFont(fonts, stack, weight, italic, text) {
+  const fams = String(stack || "").split(",").map((f) => f.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
+  // A site serves a known font under a name of its own ("Shopify-Inter", Next.js's "__Roboto_Mono_a1b2c3"): that font
+  // comes before the stand-ins further down the stack.
+  let near = null;
+  if (fams[0] && !fonts.has(fams[0].toLowerCase()) && !WEB_GENERIC[fams[0].toLowerCase()]) {
+    const w = fams[0].toLowerCase().split(/[\s_-]+/).filter(Boolean);
+    for (let n = w.length; n && !near; n--) for (let i = 0; i + n <= w.length && !near; i++) {
+      const name = w.slice(i, i + n).join(" ");
+      if (name.length > 3) near = fonts.get(name) || null;
+    }
+  }
+  if (near) return Object.assign(webFont(fonts, near[0], weight, italic, text), { near: true });
+  let fam = fams.map((f) => fonts.get(f.toLowerCase())).find(Boolean), missing = null;
+  // The page's own font is the first of its stack (the browser loaded it); one further down is a stand-in, so say so.
+  if (fams[0] && !fonts.has(fams[0].toLowerCase()) && !WEB_GENERIC[fams[0].toLowerCase()]) missing = fams[0];
+  if (!fam) {
+    const generic = fams.map((f) => WEB_GENERIC[f.toLowerCase()]).find(Boolean);
+    missing = missing || fams.find((f) => !WEB_GENERIC[f.toLowerCase()]) || null;
+    const cjk = /[\u3040-\u30ff\u3400-\u9fff]/.test(text || "");
+    fam = (cjk && JP_FONTS.map((f) => fonts.get(f.toLowerCase())).find(Boolean)) || fonts.get((generic || "Inter").toLowerCase()) || fonts.get("inter");
+  }
+  if (!fam) return { family: "Inter", style: "Regular", missing };
+  const [family, styles] = fam, w = Math.min(900, Math.max(100, Math.round(weight / 100) * 100));
+  const order = Object.keys(WEB_WEIGHTS).map(Number).sort((a, b) => Math.abs(a - w) - Math.abs(b - w) || b - a);
+  for (const it of italic ? [true, false] : [false]) for (const k of order) for (const n of WEB_WEIGHTS[k]) {
+    const st = it ? (n === "Regular" ? "Italic" : n + " Italic") : n;
+    if (styles.includes(st)) return { family, style: st, missing };
+  }
+  return { family, style: styles.includes("Regular") ? "Regular" : styles[0], missing };
+}
+
+// Another font than the page's is wider or narrower: the letters move a little closer or apart, so that a line is as
+// long as it was, and a paragraph breaks into as many lines.
+function webFit(t, n) {
+  const size = n.font.size, ls = n.font.ls || 0, most = 0.07 * size, count = [...n.text].length;
+  const space = (d) => { t.letterSpacing = { unit: "PIXELS", value: ls + d }; };
+  if (n.lines <= 1) {
+    const d = (n.w - t.width) / Math.max(1, count);
+    if (Math.abs(n.w - t.width) > 1) space(Math.max(-most, Math.min(most, d)));
+    return;
+  }
+  if (!n.font.lh) return;
+  const lines = () => Math.round(t.height / n.font.lh), was = lines();
+  if (was === n.lines) return;
+  for (let k = 1; k <= 7; k++) {
+    space(((was > n.lines ? -k : k) * size) / 100);
+    if (was > n.lines ? lines() <= n.lines : lines() >= n.lines) return;
+  }
+  if (was < n.lines) space(0); // too few lines harm nothing; letters far apart do
+}
+
+// Draws what import_web captured: one frame per width, or per screen of a recorded flow, beside the page's content.
+// CSS mix-blend-mode -> Figma's blendMode: the same fifteen modes.
+const WEB_BLEND = { multiply: "MULTIPLY", screen: "SCREEN", overlay: "OVERLAY", darken: "DARKEN", lighten: "LIGHTEN", "color-dodge": "COLOR_DODGE", "color-burn": "COLOR_BURN", "hard-light": "HARD_LIGHT", "soft-light": "SOFT_LIGHT", difference: "DIFFERENCE", exclusion: "EXCLUSION", hue: "HUE", saturation: "SATURATION", color: "COLOR", luminosity: "LUMINOSITY" };
+
+// Repeated parts of a cloned page become components: one main beside the page, and every use an instance that keeps
+// its own words and pictures. Two parts repeat when they look and are built the same: the same layers, styles and
+// layout, the same size where the size is fixed (a hugging or filling side may differ). Deepest first, so a card
+// made of buttons holds button instances. svgOf maps an icon's node id to the SVG it was drawn from.
+async function webComponents(frames, svgOf, title, bg, links, hovers) {
+  const hash = (str) => { let a = 0x811c9dc5, b = 0x12345; for (let i = 0; i < str.length; i++) { const c = str.charCodeAt(i); a = Math.imul(a ^ c, 16777619); b = Math.imul(b ^ c, 2246822519); } return (a >>> 0).toString(36) + (b >>> 0).toString(36); };
+  const plain = (v) => (typeof v === "symbol" ? "mixed" : v);
+  const paints = (list) => (typeof list === "symbol" ? "mixed" : (list || []).map((f) => (f.type === "IMAGE" ? "IMAGE" + f.scaleMode : f)));
+  const memo = new Map(), rich = new Map(), mainOf = new Map();
+  const sig = (n) => {
+    if (memo.has(n.id)) return memo.get(n.id);
+    const H = n.layoutSizingHorizontal, V = n.layoutSizingVertical;
+    const own = [n.type, /HUG|FILL/.test(H) ? "" : Math.round(n.width), /HUG|FILL/.test(V) ? "" : Math.round(n.height), n.layoutPositioning, n.opacity, n.blendMode];
+    let rest;
+    if (svgOf.has(n.id)) rest = ["svg", svgOf.get(n.id)];
+    else if (mainOf.has(n.id)) rest = ["instance", mainOf.get(n.id)];
+    else if (n.type === "TEXT") rest = [n.fontName, n.fontSize, n.lineHeight, n.letterSpacing, paints(n.fills), n.textCase, n.textDecoration, n.textAlignHorizontal, n.textAutoResize].map(plain);
+    else {
+      const flow = n.layoutMode && n.layoutMode !== "NONE";
+      rest = [paints(n.fills), paints(n.strokes), plain(n.strokeWeight), n.strokeTopWeight, n.strokeRightWeight, n.strokeBottomWeight, n.strokeLeftWeight,
+        n.topLeftRadius, n.topRightRadius, n.bottomRightRadius, n.bottomLeftRadius, n.effects, n.clipsContent, n.layoutMode, n.itemSpacing, n.paddingTop, n.paddingRight,
+        n.paddingBottom, n.paddingLeft, n.primaryAxisAlignItems, n.counterAxisAlignItems,
+        (n.children || []).map((c) => [flow && c.layoutPositioning !== "ABSOLUTE" ? "" : [Math.round(c.x), Math.round(c.y)], sig(c)])];
+    }
+    const v = hash(JSON.stringify(own.concat(rest)));
+    memo.set(n.id, v);
+    return v;
+  };
+  // Worth a component: it shows something (words, a picture, an icon), not an empty box.
+  const shows = (n) => {
+    if (!rich.has(n.id)) rich.set(n.id, n.type === "TEXT" || svgOf.has(n.id) || mainOf.has(n.id) || (Array.isArray(n.fills) && n.fills.some((f) => f.type === "IMAGE")) || (n.children || []).some(shows));
+    return rich.get(n.id);
+  };
+  const levels = [];
+  const shotOf = new Map(); // a part -> the width of the page it is on
+  const walk = (n, d, w) => { for (const c of n.children || []) if (c.type === "FRAME") { (levels[d] = levels[d] || []).push(c); shotOf.set(c.id, w); if (!svgOf.has(c.id)) walk(c, d + 1, w); } };
+  frames.forEach((f) => walk(f, 0, Math.round(f.width)));
+  // Copy what makes one use differ from the main: its words, its pictures, where its links go.
+  const own = (from, to) => {
+    if (links.has(from)) links.set(to, links.get(from));
+    if (from.type === "TEXT" && from.characters !== to.characters) to.characters = from.characters;
+    if (from.type === "RECTANGLE" && JSON.stringify(from.fills) !== JSON.stringify(to.fills)) to.fills = from.fills;
+    const a = from.children || [], b = to.children || [];
+    if (a.length === b.length) a.forEach((c, i) => own(c, b[i]));
+  };
+  let box = null, made = 0, uses = 0;
+  const names = new Map(), comps = [], baseOf = new Map(), gone = new Set();
+  // One main from the first of list, beside the page; every one of list becomes its instance, in its place.
+  const componentOf = (list) => {
+    if (!box) {
+      box = figma.createFrame();
+      box.name = "Components · " + title;
+      box.fills = [{ type: "SOLID", color: { r: bg[0] / 255, g: bg[1] / 255, b: bg[2] / 255 } }];
+      Object.assign(box, { layoutMode: "HORIZONTAL", layoutWrap: "WRAP", itemSpacing: 40, counterAxisSpacing: 40, paddingTop: 40, paddingRight: 40, paddingBottom: 40, paddingLeft: 40 });
+      box.resize(1440, 200);
+      box.primaryAxisSizingMode = "FIXED";
+      box.counterAxisSizingMode = "AUTO";
+    }
+    const first = list[0], copy = first.clone();
+    // The main's own instances point where the first use's did.
+    const twin = (a, b) => { if (mainOf.has(a.id)) mainOf.set(b.id, mainOf.get(a.id)); const x = a.children || [], y = b.children || []; if (x.length === y.length) x.forEach((c, i) => twin(c, y[i])); };
+    twin(first, copy);
+    box.appendChild(copy);
+    const comp = figma.createComponentFromNode(copy);
+    if (comp.layoutPositioning === "ABSOLUTE") comp.layoutPositioning = "AUTO";
+    for (const k of ["layoutSizingHorizontal", "layoutSizingVertical"]) if (comp[k] === "FILL") comp[k] = "FIXED";
+    // Filling the Components frame stretched it: back to the size it has on the page.
+    const hug = [comp.layoutSizingHorizontal, comp.layoutSizingVertical];
+    comp.resize(first.width, first.height);
+    ["layoutSizingHorizontal", "layoutSizingVertical"].forEach((k, i) => { if (hug[i] === "HUG") comp[k] = "HUG"; });
+    const base = first.name.split(" · ")[0] || "Part", seen = names.get(base) || 0;
+    names.set(base, seen + 1);
+    comp.name = seen ? base + " " + (seen + 1) : base;
+    comps.push({ comp, base, svg: svgOf.get(first.id), shot: shotOf.get(first.id), hover: list.map((n) => hovers.get(n)).find(Boolean) });
+    baseOf.set(comp.id, base);
+    for (const n of list) {
+      const p = n.parent, inst = comp.createInstance(), flow = p.layoutMode && p.layoutMode !== "NONE";
+      p.insertChild(p.children.indexOf(n), inst);
+      if (n.layoutPositioning === "ABSOLUTE") inst.layoutPositioning = "ABSOLUTE";
+      inst.resize(n.width, n.height);
+      for (const k of ["layoutSizingHorizontal", "layoutSizingVertical"]) if (flow && /HUG|FILL/.test(n[k] || "")) inst[k] = n[k];
+      if (!flow || n.layoutPositioning === "ABSOLUTE") { inst.x = n.x; inst.y = n.y; }
+      own(n, inst);
+      inst.name = n.name;
+      mainOf.set(inst.id, comp.id);
+      gone.add(n);
+      n.remove();
+      uses++;
+    }
+    made++;
+  };
+  const alive = (n) => !n.removed && !gone.has(n) && n.parent;
+  for (let d = levels.length - 1; d >= 0; d--) {
+    const groups = new Map();
+    for (const n of levels[d] || []) if (alive(n) && shows(n)) { const k = sig(n); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(n); }
+    for (const list of groups.values()) if (list.length > 1) componentOf(list);
+  }
+  // A part that changes under the pointer needs a main to hold its Hover state, even when it is used once.
+  for (const [n] of hovers) if (alive(n) && !mainOf.has(n.id)) componentOf([n]);
+  const sets = webVariants(comps, hash, (n) => baseOf.get(mainOf.get(n.id)) || "");
+  // Hover: a State=Hover variant beside each main that changes under the pointer, shown while the pointer is on it.
+  const hoverOf = new Map();
+  for (const it of comps) if (it.hover) hoverOf.set(it.comp.id, await webHoverVariant(it.comp, it.hover, it.base));
+  if (box) { const last = frames[frames.length - 1]; box.x = last.x + last.width + 100; box.y = last.y; }
+  return { box, made, uses, sets, hovers: hoverOf.size, hoverFor: (n) => hoverOf.get(mainOf.get(n.id)), alive };
+}
+
+// The look a part takes under the pointer: a copy of its main restyled by what changed (background, words' colour,
+// border, shadow, opacity, underline), as State=Hover beside State=Default in one set, the default changing to it
+// while the pointer is on it. Returns that reaction, for instances whose own reactions are set.
+// CSS shadows as Figma effects, except a sharp ring (0 0 0 Npx, no blur): pages draw borders that way, and it is
+// drawn as the border it is, outside the box. Sets node.effects, and node.strokes when there is a ring and no border.
+function webShadows(node, list, hasBorder) {
+  const ring = !hasBorder && list.find((s) => !s.inset && !s.x && !s.y && !s.blur && s.spread > 0 && s.c[3] > 0);
+  if (ring) {
+    node.strokes = [{ type: "SOLID", color: { r: ring.c[0] / 255, g: ring.c[1] / 255, b: ring.c[2] / 255 }, opacity: ring.c[3] }];
+    node.strokeWeight = ring.spread;
+    node.strokeAlign = "OUTSIDE";
+  }
+  // A CSS box shadow is drawn only outside the box: never under its see-through parts, as Figma would by default.
+  node.effects = list.filter((s) => s !== ring).map((s) => Object.assign({ type: s.inset ? "INNER_SHADOW" : "DROP_SHADOW", color: { r: s.c[0] / 255, g: s.c[1] / 255, b: s.c[2] / 255, a: s.c[3] }, offset: { x: s.x, y: s.y }, radius: s.blur, spread: s.spread, visible: true, blendMode: "NORMAL" }, s.inset ? {} : { showShadowBehindNode: false }));
+}
+
+function webSetLook(set) {
+  Object.assign(set, { layoutMode: "HORIZONTAL", layoutWrap: "WRAP", itemSpacing: 16, counterAxisSpacing: 16, paddingTop: 16, paddingRight: 16, paddingBottom: 16, paddingLeft: 16, primaryAxisSizingMode: "AUTO", counterAxisSizingMode: "AUTO" });
+  set.strokes = [{ type: "SOLID", color: { r: 0.59, g: 0.28, b: 1 } }];
+  set.dashPattern = [10, 5];
+  set.cornerRadius = 5;
+}
+
+async function webHoverVariant(comp, h, base) {
+  const solid = (c) => ({ type: "SOLID", color: { r: c[0] / 255, g: c[1] / 255, b: c[2] / 255 }, opacity: c[3] });
+  const near = (a, b) => a && b && Math.abs(a.r * 255 - b[0]) < 2 && Math.abs(a.g * 255 - b[1]) < 2 && Math.abs(a.b * 255 - b[2]) < 2;
+  const hv = comp.clone();
+  if ("bg" in h) hv.fills = (h.bg[3] > 0 ? [solid(h.bg)] : []).concat((Array.isArray(hv.fills) ? hv.fills : []).filter((f) => f.type !== "SOLID"));
+  // A real border takes the hover colour; a ring (an outside stroke from a shadow) follows the hover shadow instead.
+  const border = Array.isArray(hv.strokes) && hv.strokes.length > 0 && hv.strokeAlign !== "OUTSIDE";
+  if (h.border && border) hv.strokes = [solid(h.border)];
+  if (h.opacity !== undefined) hv.opacity = h.opacity;
+  if (h.shadow) { if (!border) hv.strokes = []; webShadows(hv, h.shadow, border); }
+  const words = (n) => {
+    if (n.type === "TEXT") {
+      const f = Array.isArray(n.fills) && n.fills.find((p) => p.type === "SOLID");
+      if (h.color && f && near(f.color, h.from)) n.fills = [solid(h.color)];
+      if (h.deco && /underline/.test(h.deco)) n.textDecoration = "UNDERLINE";
+    }
+    (n.children || []).forEach(words);
+  };
+  words(hv);
+  let set = comp.parent && comp.parent.type === "COMPONENT_SET" ? comp.parent : null;
+  if (set) {
+    set.appendChild(hv);
+    for (const c of set.children) if (c !== hv && !/State=/.test(c.name)) c.name += ", State=Default";
+    hv.name = comp.name.replace("State=Default", "State=Hover");
+  } else {
+    const p = comp.parent, at = p.children.indexOf(comp);
+    p.insertChild(at + 1, hv);
+    comp.name = "State=Default";
+    hv.name = "State=Hover";
+    set = figma.combineAsVariants([comp, hv], p, at);
+    set.name = base;
+    webSetLook(set);
+  }
+  const reaction = { trigger: { type: "ON_HOVER" }, actions: [{ type: "NODE", destinationId: hv.id, navigation: "CHANGE_TO", transition: null }] };
+  await comp.setReactionsAsync([reaction]);
+  return reaction;
+}
+
+// A colour's everyday name, for a variant: Grey, Blue... from its hue, lightness and saturation.
+function webColourName(c) {
+  const { r, g, b } = c, max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2, d = max - min;
+  if (d < 0.08) return l > 0.9 ? "White" : l < 0.12 ? "Black" : "Grey";
+  let h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  h = (h * 60 + 360) % 360;
+  return h < 15 || h >= 340 ? "Red" : h < 40 ? "Orange" : h < 70 ? "Yellow" : h < 160 ? "Green" : h < 200 ? "Teal" : h < 250 ? "Blue" : h < 290 ? "Purple" : "Pink";
+}
+
+// Components of one kind become variants of one set: the same name (Button, Link, Icon) and the same make (layers
+// for a part, the drawing for an icon), differing in look or size. Each variant is named by what differs: Style
+// (Filled Grey, Outline Blue, Gradient, Plain White) and Size (Small, Medium, Large...); a number when that is not
+// enough. Instances keep pointing at their own variant.
+function webVariants(comps, hash, kindOf) {
+  const make = (n) => (n.type === "TEXT" ? "T" : n.type === "INSTANCE" ? "I:" + kindOf(n) : n.type + "(" + (n.children || []).map(make).join(",") + ")");
+  const kinds = new Map();
+  for (const it of comps) {
+    const key = it.base + "|" + (it.svg ? "svg" + hash(it.svg.replace(/^<svg[^>]*>/, "<svg>").replace(/\s(fill|stroke|stop-color|color|opacity|fill-opacity|stroke-opacity|style|class)="[^"]*"/g, "")) : make(it.comp));
+    if (!kinds.has(key)) kinds.set(key, []);
+    kinds.get(key).push(it);
+  }
+  const firstPaint = (n) => {
+    for (const k of ["fills", "strokes"]) if (Array.isArray(n[k])) { const p = n[k].find((f) => f.visible !== false && f.type === "SOLID"); if (p) return p.color; }
+    for (const c of n.children || []) { const p = firstPaint(c); if (p) return p; }
+    return null;
+  };
+  const style = (n) => {
+    // A box that only wraps one other shows that one's look.
+    while (!(Array.isArray(n.fills) && n.fills.some((f) => f.visible !== false)) && !(Array.isArray(n.strokes) && n.strokes.length) && (n.children || []).length === 1 && n.children[0].type === "FRAME") n = n.children[0];
+    const fills = Array.isArray(n.fills) ? n.fills.filter((f) => f.visible !== false) : [], strokes = Array.isArray(n.strokes) ? n.strokes.filter((f) => f.visible !== false) : [];
+    if (fills.some((f) => /GRADIENT/.test(f.type))) return "Gradient";
+    const solid = fills.find((f) => f.type === "SOLID");
+    if (solid) return "Filled " + webColourName(solid.color);
+    if (strokes.length && strokes[0].color) return "Outline " + webColourName(strokes[0].color);
+    const inner = firstPaint(n);
+    return inner ? "Plain " + webColourName(inner) : "Plain";
+  };
+  let sets = 0;
+  for (const list of kinds.values()) {
+    if (list.length < 2) continue;
+    const heights = [...new Set(list.map((it) => Math.round(it.comp.height)))].sort((a, b) => a - b), SIZES = ["Small", "Medium", "Large", "XLarge"];
+    const sizeOf = (it) => { const i = heights.indexOf(Math.round(it.comp.height)); return heights.length <= SIZES.length ? (heights.length === 2 && i === 1 ? "Large" : SIZES[i]) : Math.round(it.comp.height) + "px"; };
+    const words = (n) => (n.type === "TEXT" ? n.characters : (n.children || []).map(words).find(Boolean) || "");
+    const props = list.map((it) => ({ Breakpoint: String(it.shot || ""), Style: style(it.comp), Size: sizeOf(it) }));
+    const keys = ["Breakpoint", "Style", "Size"].filter((k) => new Set(props.map((p) => p[k])).size > 1);
+    let names = props.map((p) => keys.map((k) => k + "=" + p[k]).join(", "));
+    // Still alike: told apart by their words when those differ, else by number.
+    if (new Set(names).size < names.length) {
+      const said = list.map((it) => words(it.comp).replace(/[=,]/g, " ").replace(/\s+/g, " ").trim().slice(0, 24));
+      // Words where they are the only ones saying it; the same words twice, or none, get a number.
+      const tell = said.map((w, i) => (!w ? String(i + 1) : said.filter((x) => x === w).length > 1 ? w + " " + (said.slice(0, i).filter((x) => x === w).length + 1) : w));
+      names = names.map((nm, i) => (nm ? nm + ", " : "") + "Variant=" + tell[i]);
+    }
+    list.forEach((it, i) => { it.comp.name = names[i]; });
+    const parent = list[0].comp.parent, set = figma.combineAsVariants(list.map((it) => it.comp), parent, parent.children.indexOf(list[0].comp));
+    set.name = list[0].base;
+    webSetLook(set);
+    sets++;
+  }
+  return sets;
+}
+
+// Links the screens of a recorded flow: the layer that was clicked opens the screen it led to. A part with no layer
+// of its own (a bare box with a click handler) gets a see-through hotspot. The first screen starts the flow.
+async function webFlow(frames, links) {
+  let made = 0;
+  for (const l of links) {
+    const from = frames[l.from], to = frames[l.to];
+    if (!from || !to) continue;
+    let best = null, score = 0.7;
+    const walk = (n, x, y) => {
+      for (const c of n.children || []) {
+        const cx = x + c.x, cy = y + c.y, w = Math.min(cx + c.width, l.x + l.w) - Math.max(cx, l.x), h = Math.min(cy + c.height, l.y + l.h) - Math.max(cy, l.y);
+        const both = w > 0 && h > 0 ? w * h : 0, s = both / (c.width * c.height + l.w * l.h - both || 1);
+        if (s > score && "setReactionsAsync" in c) { best = c; score = s; }
+        walk(c, cx, cy);
+      }
+    };
+    walk(from, 0, 0);
+    const go = { trigger: { type: "ON_CLICK" }, actions: [{ type: "NODE", destinationId: to.id, navigation: "NAVIGATE", transition: null }] };
+    const set = async (n) => {
+      // What it does under the pointer stays; a click now goes to the screen instead of the web address.
+      const kept = (n.reactions || []).filter((r) => r.trigger && r.trigger.type !== "ON_CLICK" && r.actions).map((r) => ({ trigger: r.trigger, actions: r.actions }));
+      await n.setReactionsAsync([go].concat(kept));
+      made++;
+    };
+    try {
+      if (!best) throw new Error("no layer");
+      await set(best);
+    } catch (e) {
+      const spot = figma.createRectangle();
+      spot.name = "Hotspot" + (l.label ? " · " + l.label : "");
+      spot.fills = [];
+      spot.resize(Math.max(1, l.w), Math.max(1, l.h));
+      from.appendChild(spot);
+      spot.x = l.x;
+      spot.y = l.y;
+      await set(spot);
+    }
+  }
+  // Figma starts a flow by itself at a screen it sees linked, and refuses the same screen twice.
+  const ids = new Set(frames.map((f) => f.id));
+  figma.currentPage.flowStartingPoints = (figma.currentPage.flowStartingPoints || []).filter((p) => !ids.has(p.nodeId)).concat([{ nodeId: frames[0].id, name: frames[0].name.replace(/^\d+ /, "") }]);
+  return made;
+}
+
+// Numbers the screens of a flow: 01, 02… and, for the states of one (a menu open, an error), 02.1, 02.2…
+function webFlowNumbers(of) {
+  const no = [], kids = {};
+  let n = 0;
+  of.forEach((p, i) => { no[i] = p < 0 ? String(++n).padStart(2, "0") : no[p] + "." + (kids[p] = (kids[p] || 0) + 1); });
+  return no;
+}
+
+// Where everything in a recorded flow goes. The way on runs right; another way on from the same screen starts a row
+// below; the states of a screen stand under it. Each step on gets an arrow, from the height of what was pressed. Ways
+// back, and second ways to a screen, are only noted at the edge: their lines would cross everything.
+// sizes: [w, h] of each screen; of: the screen each is a state of, or -1; u: the scale of the notes.
+function webFlowPlan(sizes, links, of, u) {
+  // One row, in the order the screens were reached; the states of a screen (a menu, a dialog) under it. A press that
+  // leads on gets an arrow; one that leads back, a note. Arrows run only in the gaps and in a band above the row, so
+  // however long a page is, none crosses a screen.
+  const root = (i) => (of[i] < 0 ? i : of[i]), tops = sizes.map((_, i) => i).filter((i) => of[i] < 0), col = [];
+  tops.forEach((i, c) => { col[i] = c; });
+  const states = sizes.map((_, i) => of.reduce((a, p, k) => (p === i ? a.concat(k) : a), []));
+  const wide = tops.map((i) => Math.max(...[i].concat(states[i]).map((k) => sizes[k][0]))), under = 160 * u;
+  const own = (l) => of[l.to] >= 0 && of[l.to] === root(l.from) && l.to !== l.from;
+  const on = (l) => l.from !== l.to && !own(l) && col[root(l.to)] > col[root(l.from)];
+  const used = new Set();
+  links.forEach((l, k) => { if (own(l) || on(l)) used.add(k); });
+  // Lanes: in each gap, the arrows leaving the screen on its left, then those coming to the one on its right.
+  const outs = tops.map(() => 0), ins = tops.map(() => 0), side = tops.map((i) => states[i].length);
+  links.forEach((l, k) => { if (on(l)) { outs[col[root(l.from)]]++; if (col[root(l.to)] > col[root(l.from)] + 1 || of[l.to] >= 0) ins[col[root(l.to)]]++; } });
+  const gap = Math.max(640, ...tops.map((_, c) => 440 + 28 * (outs[c] + (ins[c + 1] || 0)) + 24 * (side[c + 1] || 0))) * u;
+  const colX = [];
+  tops.forEach((i, c) => { colX[c] = c ? colX[c - 1] + wide[c - 1] + gap : 0; });
+  const at = [];
+  tops.forEach((i) => { let y = 0; for (const k of [i].concat(states[i])) { at[k] = [colX[col[i]], y]; y += sizes[k][1] + under; } });
+  // What leaves each screen on its right, kept apart so that the words do not run into each other.
+  const leave = [];
+  sizes.forEach((_, i) => {
+    let y = -Infinity;
+    links.map((l, k) => k).filter((k) => links[k].from === i && !own(links[k])).sort((a, b) => links[a].y + links[a].h / 2 - links[b].y - links[b].h / 2)
+      .forEach((k) => { y = Math.max(y + 72 * u, at[i][1] + links[k].y + links[k].h / 2); leave[k] = y; });
+  });
+  const arrows = [], notes = [], outN = tops.map(() => 0), inN = tops.map(() => 0);
+  let band = 0;
+  links.forEach((l, k) => {
+    if (!on(l)) return;
+    const c = col[root(l.from)], d = col[root(l.to)], x = at[l.from][0] + sizes[l.from][0], y = leave[k], [tx, ty] = at[l.to];
+    const end = ty + Math.min(20 * u, sizes[l.to][1] / 2), gx = colX[c] + wide[c] + (60 + 28 * outN[c]++) * u;
+    let pts;
+    if (d === c + 1 && of[l.to] < 0) pts = Math.abs(y - end) < 1 ? [[x, y], [tx, y]] : [[x, y], [gx, y], [gx, end], [tx, end]];
+    else {
+      const lx = colX[d] - (60 + 24 * side[d] + 28 * inN[d]++) * u, top = -(120 + 48 * band++) * u;
+      pts = [[x, y], [gx, y], [gx, top], [lx, top], [lx, end], [tx, end]];
+    }
+    arrows.push({ link: k, pts, label: [x + 16 * u, y - 48 * u] });
+  });
+  tops.forEach((i) => {
+    states[i].forEach((s, n) => {
+      const k = links.findIndex((l) => l.to === s && own(l));
+      if (k < 0) return;
+      const l = links[k], x = at[i][0], y = at[l.from][1] + l.y + l.h / 2, sx = x - (32 + 24 * n) * u, end = at[s][1] + Math.min(60 * u, sizes[s][1] / 2);
+      arrows.push({ link: k, pts: [[x, y], [sx, y], [sx, end], [x, end]], label: [x, at[s][1] - 96 * u] });
+    });
+  });
+  links.forEach((l, k) => { if (!arrows.some((a) => a.link === k)) notes.push({ link: k, at: [at[l.from][0] + sizes[l.from][0] + 16 * u, (leave[k] !== undefined ? leave[k] : at[l.from][1] + l.y) - 20 * u] }); });
+  return { at, arrows, notes };
+}
+
+// Lays a recorded flow out and draws its arrows. They lie beside the screens, not in them: Present does not show them.
+async function webFlowMap(frames, flow, of, no) {
+  const links = (flow.links || []).filter((l) => frames[l.from] && frames[l.to]), u = Math.max(0.6, Math.min(1, frames[0].width / 1440));
+  const [x0, y0] = [frames[0].x, frames[0].y], plan = webFlowPlan(frames.map((f) => [f.width, f.height]), links, of, u);
+  frames.forEach((f, i) => { f.x = x0 + plan.at[i][0]; f.y = y0 + plan.at[i][1]; });
+  if (!links.length) return null;
+  const font = { family: "Inter", style: "Medium" }, ink = [{ type: "SOLID", color: { r: 232 / 255, g: 89 / 255, b: 12 / 255 } }], parts = [];
+  await figma.loadFontAsync(font);
+  const add = (n, name, x, y) => { n.name = name; figma.currentPage.appendChild(n); n.x = x0 + x; n.y = y0 + y; parts.push(n); };
+  const says = (l) => { const w = [...(l.label || "")]; return w.length ? (flow.press || "“{x}”").replace("{x}", () => (w.length > 20 ? w.slice(0, 19).join("") + "…" : l.label)) : ""; };
+  const write = (words, [x, y]) => {
+    if (!words) return;
+    const t = figma.createText();
+    t.fontName = font;
+    t.fontSize = 32 * u;
+    t.characters = words;
+    t.fills = ink;
+    add(t, words, x, y);
+  };
+  for (const a of plan.arrows) {
+    const l = links[a.link], v = figma.createVector(), x = Math.min(...a.pts.map((p) => p[0])), y = Math.min(...a.pts.map((p) => p[1])), end = a.pts.length - 1;
+    await v.setVectorNetworkAsync({
+      vertices: a.pts.map((p, i) => ({ x: p[0] - x, y: p[1] - y, strokeCap: i === end ? "ARROW_EQUILATERAL" : "NONE", cornerRadius: i && i < end ? 12 * u : 0 })),
+      segments: a.pts.slice(1).map((_, i) => ({ start: i, end: i + 1 })),
+      regions: [],
+    });
+    v.strokes = ink;
+    v.strokeWeight = 3 * u;
+    v.fills = [];
+    add(v, no[l.from] + " → " + no[l.to], x, y);
+    write(says(l), a.label);
+  }
+  for (const n of plan.notes) write((says(links[n.link]) + " → " + no[links[n.link].to]).trim(), n.at);
+  const g = figma.group(parts, figma.currentPage);
+  g.name = "Flow arrows";
+  return g;
+}
+
+// A recorded flow gets a page of its own, taken away again if it cannot be drawn.
+async function importWeb(params) {
+  const back = figma.currentPage;
+  let own = null;
+  if (params.flow && params.flow.page) {
+    // A free plan allows three pages: the flow is then drawn on the open one.
+    try { own = figma.createPage(); own.name = params.flow.page; await figma.setCurrentPageAsync(own); } catch (e) { if (own) own.remove(); own = null; }
+  }
+  try { return await drawWebPages(params); } catch (e) {
+    if (own) { await figma.setCurrentPageAsync(back); own.remove(); }
+    throw e;
+  }
+}
+
+async function drawWebPages(params) {
+  const list = await figma.listAvailableFontsAsync(), fonts = new Map();
+  for (const f of list) {
+    const k = f.fontName.family.toLowerCase();
+    if (!fonts.has(k)) fonts.set(k, [f.fontName.family, []]);
+    fonts.get(k)[1].push(f.fontName.style);
+  }
+  const loaded = new Set(), missing = new Set(), warnings = [], frames = [];
+  let auto = 0, prev = null, unread = 0;
+  const rows = [], urls = [], titles = []; // the page each drawn frame is of, its address and its title
+  const drawn = [], svgOf = new Map(), links = new Map(), hovers = new Map();
+  const solid = (c) => ({ type: "SOLID", color: { r: c[0] / 255, g: c[1] / 255, b: c[2] / 255 }, opacity: c[3] });
+  const of = params.flow ? (params.shots || []).map((_, i) => (params.flow.of && params.flow.of[i] >= 0 && params.flow.of[i] < i ? params.flow.of[i] : -1)) : [], no = webFlowNumbers(of);
+  for (const shot of params.shots || []) {
+    const page = typeof shot.page === "string" ? JSON.parse(shot.page) : shot.page, images = shot.images || params.images || {}, shots = shot.shots || {};
+    const picture = (key) => {
+      const v = images[key] !== undefined ? images[key] : shots[key];
+      return v === undefined ? null : v;
+    };
+    const imageFill = (data, fit) => ({ type: "IMAGE", imageHash: figma.createImage(figma.base64Decode(data)).hash, scaleMode: fit === "contain" || fit === "scale-down" ? "FIT" : "FILL" });
+    const text = async (n, parent, ox, oy) => {
+      const f = webFont(fonts, (params.look && params.look.font) || n.font.family, n.font.weight, n.font.italic, n.text);
+      if (f.missing) missing.add(f.missing);
+      const key = f.family + "\u0001" + f.style;
+      if (!loaded.has(key)) { await figma.loadFontAsync({ family: f.family, style: f.style }); loaded.add(key); }
+      const t = figma.createText();
+      t.fontName = { family: f.family, style: f.style };
+      t.fontSize = Math.max(1, n.font.size);
+      t.characters = n.text;
+      t.name = n.text.slice(0, 60);
+      if (n.font.lh) t.lineHeight = { unit: "PIXELS", value: n.font.lh };
+      if (n.font.ls) t.letterSpacing = { unit: "PIXELS", value: n.font.ls };
+      if (n.indent) t.paragraphIndent = n.indent;
+      if (n.grad) t.fills = [webGradient(n.grad)];
+      else if (n.color) t.fills = [solid(n.color)];
+      const tc = { uppercase: "UPPER", lowercase: "LOWER", capitalize: "TITLE" }[n.font.transform];
+      if (tc) t.textCase = tc;
+      if (/underline/.test(n.font.deco || "")) t.textDecoration = "UNDERLINE";
+      else if (/line-through/.test(n.font.deco || "")) t.textDecoration = "STRIKETHROUGH";
+      const al = { center: "CENTER", right: "RIGHT", end: "RIGHT", justify: "JUSTIFIED" }[n.font.align];
+      // One line keeps its own width, as the browser drew it, and never wraps (a field's placeholder runs on under
+      // its clip, as in the browser); several lines wrap at the width they had.
+      if (n.lines > 1) {
+        t.textAutoResize = "HEIGHT";
+        t.resize(Math.max(1, n.w + (n.input ? 0 : 1)), t.height);
+        if (al) t.textAlignHorizontal = al;
+      } else t.textAutoResize = "WIDTH_AND_HEIGHT";
+      if ((f.missing || f.near) && !n.input) webFit(t, n);
+      parent.appendChild(t);
+      t.x = n.x - ox;
+      t.y = n.y - oy + (n.h - t.height) / 2; // the browser's box is the glyphs', Figma's the line's: centre one on the other
+      return [{ node: t, fill: n.lines > 1 && !n.snug }];
+    };
+    // up: what the box above says: under, the plain colour behind this one (null: a picture, or unknown); centred,
+    // whether it centres its children along a row.
+    // What stays put on the screen as the page scrolls (position: fixed): noted, to be fixed in Present too.
+    let fixedNodes = [];
+    const build = async (n, parent, ox, oy, up) => {
+      const made = await buildOne(n, parent, ox, oy, up);
+      if (n.pos === "fixed" && made) for (const m of made) if (m && m.node) fixedNodes.push(m.node);
+      return made;
+    };
+    const buildOne = async (n, parent, ox, oy, up) => {
+      if (n.k === "text") return text(n, parent, ox, oy);
+      const abs = n.pos === "absolute" || n.pos === "fixed";
+      const place = (node) => { parent.appendChild(node); node.x = n.x - ox; node.y = n.y - oy; if (WEB_BLEND[n.blend]) node.blendMode = WEB_BLEND[n.blend]; return [{ node, abs }]; };
+      if (n.k === "svg") {
+        try {
+          const v = figma.createNodeFromSvg(n.svg);
+          svgOf.set(v.id, n.svg);
+          v.name = n.name || "Icon";
+          v.resize(Math.max(0.01, n.w), Math.max(0.01, n.h));
+          return place(v);
+        } catch (e) { n.k = "img"; }
+      }
+      if (n.k === "img" || n.k === "shot") {
+        const data = picture(n.k === "img" ? n.src : n.shot), r = figma.createRectangle();
+        r.resize(Math.max(0.01, n.w), Math.max(0.01, n.h));
+        r.name = n.name || "Image";
+        if (data && data.startsWith("svg:")) {
+          try { const v = figma.createNodeFromSvg(data.slice(4)); svgOf.set(v.id, data); v.resize(Math.max(0.01, n.w), Math.max(0.01, n.h)); v.name = r.name; r.remove(); return place(v); } catch (e) {}
+        }
+        if (data && !data.startsWith("svg:")) {
+          try { r.fills = [imageFill(data, n.fit)]; } catch (e) { r.fills = [solid([229, 231, 235, 1])]; unread++; }
+        } else r.fills = [solid([229, 231, 235, 1])];
+        if (n.radius) [r.topLeftRadius, r.topRightRadius, r.bottomRightRadius, r.bottomLeftRadius] = n.radius;
+        return place(r);
+      }
+      // A box: kept as a frame when it draws something, clips, or lays its children out; otherwise its children
+      // go straight into the frame above, so the layers stay shallow.
+      const fills = [];
+      if (n.bg) fills.push(solid(n.bg));
+      for (const l of (n.bgi || []).slice().reverse()) {
+        if (l.url) {
+          const d = picture(l.url), size = /^([\d.]+)px|^auto/.exec(n.bgSize || "");
+          if (d && !d.startsWith("svg:")) try {
+            // A repeating picture at a set size (a texture, a pattern) is tiled at that size, as the browser does.
+            if (n.bgRepeat && !/no-repeat/.test(n.bgRepeat) && size) {
+              const img = figma.createImage(figma.base64Decode(d)), { width } = await img.getSizeAsync();
+              fills.push({ type: "IMAGE", imageHash: img.hash, scaleMode: "TILE", scalingFactor: size[1] && width ? +size[1] / width : 1 });
+            } else fills.push(imageFill(d, /contain/.test(n.bgSize) ? "contain" : "cover"));
+          } catch (e) {}
+        }
+        else if (l.stops) fills.push(webGradient(l));
+      }
+      const under = n.bgi || n.opacity !== undefined ? null : n.bg ? (n.bg[3] === 1 ? n.bg : null) : up.under;
+      // CSS casts a shadow from the box even when it is see-through; Figma would cast it from the words inside.
+      if (n.shadow && !fills.length && under && n.shadow.some((s) => !s.inset)) fills.push(solid(under));
+      const draws = fills.length || n.border || n.shadow || n.clip || n.opacity !== undefined || WEB_BLEND[n.blend] || n.href || n.hover;
+      const f = figma.createFrame();
+      f.name = n.name || n.tag || "Box";
+      if (n.href) links.set(f, n.href);
+      if (n.hover) hovers.set(f, n.hover);
+      f.fills = fills;
+      f.clipsContent = !!n.clip;
+      f.resize(Math.max(0.01, n.w), Math.max(0.01, n.h));
+      parent.appendChild(f);
+      f.x = n.x - ox;
+      f.y = n.y - oy;
+      const built = [];
+      for (const k of n.kids || []) built.push(...(await build(k, f, n.x, n.y, { under, centred: n.dir === "row" && n.justify === "center" })));
+      // A bare box wider than the one thing in it is kept where the row centres it: the room in it is part of the centring.
+      const roomy = up.centred && built.length === 1 && f.width - built[0].node.width > 1;
+      const lay = webLayout(built.map((b) => ({ x: b.node.x, y: b.node.y, w: b.node.width, h: b.node.height, abs: b.abs, fill: b.fill, grow: b.grow })), f.width, f.height, n.dir || "", { pad: n.pad, justify: n.justify, one: !!draws || roomy });
+      if (!draws && !lay) {
+        // Nothing of its own to show: hand its children to the parent, where they already stand.
+        for (const b of built) { parent.appendChild(b.node); b.node.x += f.x; b.node.y += f.y; }
+        f.remove();
+        return built;
+      }
+      if (n.border) {
+        f.strokes = [solid(n.border.c)];
+        f.strokeAlign = "INSIDE";
+        const [t, r, b, l] = n.border.w;
+        if (t === r && r === b && b === l) f.strokeWeight = t;
+        else Object.assign(f, { strokeTopWeight: t, strokeRightWeight: r, strokeBottomWeight: b, strokeLeftWeight: l });
+      }
+      if (n.radius) [f.topLeftRadius, f.topRightRadius, f.bottomRightRadius, f.bottomLeftRadius] = n.radius;
+      if (n.shadow) webShadows(f, n.shadow, !!n.border);
+      if (n.opacity !== undefined) f.opacity = n.opacity;
+      if (WEB_BLEND[n.blend]) f.blendMode = WEB_BLEND[n.blend];
+      if (lay) {
+        const w = f.width, h = f.height, at = built.map((b) => [b.node.x, b.node.y]), row = lay.mode === "HORIZONTAL";
+        f.layoutMode = lay.mode;
+        f.primaryAxisSizingMode = "FIXED";
+        f.counterAxisSizingMode = "FIXED";
+        Object.assign(f, { itemSpacing: lay.gap, paddingLeft: lay.left, paddingRight: lay.right, paddingTop: lay.top, paddingBottom: lay.bottom, primaryAxisAlignItems: lay.justify, counterAxisAlignItems: lay.align });
+        f.resize(w, h);
+        built.forEach((b, i) => { if (b.abs) { b.node.layoutPositioning = "ABSOLUTE"; [b.node.x, b.node.y] = at[i]; } });
+        for (const i of lay.fill) built[i].node[row ? "layoutSizingVertical" : "layoutSizingHorizontal"] = "FILL";
+        for (const i of lay.grow) built[i].node[row ? "layoutSizingHorizontal" : "layoutSizingVertical"] = "FILL";
+        if (lay.hugMain) f.primaryAxisSizingMode = "AUTO";
+        if (lay.hugCross) f.counterAxisSizingMode = "AUTO";
+        // A positioned child (a header) is painted over the plain ones after it, and so is its shadow.
+        if (!built.some((b) => b.abs) && built.some((b, i) => b.casts && i < built.length - 1)) f.itemReverseZIndex = true;
+        auto++;
+      }
+      return [{ node: f, abs, fill: true, grow: n.grow, casts: !!n.shadow && n.pos === "relative" }];
+    };
+    const frame = figma.createFrame();
+    frame.name = (params.flow ? no[drawn.length] + " " : "") + (page.title || params.url) + (of[drawn.length] >= 0 && (params.flow.via || [])[drawn.length] ? " · " + params.flow.via[drawn.length] : "") + " · " + shot.width;
+    frame.resize(Math.max(1, page.w), Math.max(1, page.h));
+    frame.fills = [solid(page.bg || [255, 255, 255, 1])];
+    frame.clipsContent = true;
+    figma.currentPage.appendChild(frame);
+    // Side by side; several pages: a wider gap where the next one starts.
+    const row = shot.row || 0;
+    if (prev) { frame.x = prev.x + prev.width + (row === rows[rows.length - 1] ? 100 : 400); frame.y = prev.y; } else placeInFreeSpace(frame, figma.currentPage);
+    fixedNodes = [];
+    for (const k of page.root.kids || []) await build(k, frame, 0, 0, { under: page.bg || [255, 255, 255, 1] });
+    // Fixed parts become the frame's own top children, fixed when scrolling: in Present they stay where they are on
+    // the screen, as on the page, instead of scrolling away with it. One inside another goes with it.
+    const fixed = fixedNodes.filter((f) => !f.removed && !fixedNodes.some((g) => g !== f && !g.removed && "findOne" in g && g.findOne((c) => c === f)));
+    for (const f of fixed) {
+      try {
+        let x = 0, y = 0;
+        for (let p = f; p && p !== frame; p = p.parent) { x += p.x; y += p.y; }
+        frame.appendChild(f);
+        f.x = x;
+        f.y = y;
+      } catch (e) {}
+    }
+    const kept = fixed.filter((f) => !f.removed && f.parent === frame).length;
+    if (kept) try { frame.numberOfFixedChildren = kept; } catch (e) {}
+    if (page.cut) warnings.push(shot.width + " px: the page has more than " + page.count + " parts; the rest was left out");
+    if (shot.failed && shot.failed.length) warnings.push(shot.width + " px: " + shot.failed.length + " picture(s) could not be fetched and are grey: " + shot.failed.slice(0, 3).join(", "));
+    frames.push({ id: frame.id, name: frame.name, width: frame.width, height: frame.height });
+    drawn.push(frame);
+    rows.push(row);
+    urls.push(String(page.url || "").replace(/#.*$/, ""));
+    titles.push(page.title || params.url);
+    prev = frame;
+  }
+  const parts = drawn.length && params.components !== false ? await webComponents(drawn, svgOf, drawn[0].name.replace(/ · [^·]*$/, "").replace(params.flow ? /^\d+ / : "", ""), (typeof params.shots[0].page === "string" ? JSON.parse(params.shots[0].page) : params.shots[0].page).bg || [255, 255, 255, 1], links, hovers) : { made: 0, uses: 0 };
+  // Links: one to another page drawn here goes to its frame of the same width; any other opens its address. A part
+  // made an instance keeps its main's hover as well.
+  let linked = 0;
+  const hop = new Map(); // "from page→to page" -> the words pressed, for the diagram
+  const pageOf = (f) => (params.flow ? drawn.indexOf(f) : rows[drawn.indexOf(f)]);
+  for (const [n, url] of links) {
+    if (n.removed || (parts.alive && !parts.alive(n))) continue;
+    let f = n;
+    while (f && !drawn.includes(f)) f = f.parent;
+    if (!f) continue; // a part made a main: its uses carry the link
+    const to = f && drawn.find((d, i) => urls[i] === url.replace(/#.*$/, "") && d !== f && Math.round(d.width) === Math.round(f.width));
+    const r = [{ trigger: { type: "ON_CLICK" }, actions: [to ? { type: "NODE", destinationId: to.id, navigation: "NAVIGATE", transition: null } : { type: "URL", url }] }], hv = parts.hoverFor && parts.hoverFor(n);
+    if (hv) r.push(hv);
+    try { await n.setReactionsAsync(r); linked++; } catch (e) { continue; }
+    if (to && pageOf(to) !== pageOf(f) && !hop.has(pageOf(f) + "→" + pageOf(to))) {
+      const t = n.type === "TEXT" ? n : "findOne" in n ? n.findOne((c) => c.type === "TEXT") : null;
+      hop.set(pageOf(f) + "→" + pageOf(to), t ? t.characters.trim().slice(0, 30) : "");
+    }
+  }
+  if (hop.size && !params.flow) {
+    const ids = new Set(drawn.map((f) => f.id));
+    figma.currentPage.flowStartingPoints = (figma.currentPage.flowStartingPoints || []).filter((p) => !ids.has(p.nodeId)).concat([{ nodeId: drawn[0].id, name: drawn[0].name }]);
+  }
+  const flowLinks = params.flow && drawn.length ? await webFlow(drawn, params.flow.links || []) : 0;
+  const arrows = params.flow && drawn.length ? await webFlowMap(drawn, params.flow, of, no) : null;
+  if ((params.flow || rows.some(Boolean)) && parts.box) { parts.box.x = drawn[0].x; parts.box.y = Math.max(...drawn.map((f) => f.y + f.height)) + 200; }
+  // A diagram of the pages: each one's first frame, joined where a press leads from one to another.
+  let chart = null;
+  if (params.look && params.look.diagram && drawn.length) {
+    try {
+      const first = new Map(); // page -> its first frame
+      drawn.forEach((f) => { if (!first.has(pageOf(f))) first.set(pageOf(f), f); });
+      const cut = (w, n) => { const c = [...(w || "")]; return c.length > n ? c.slice(0, n - 1).join("").trim() + "…" : w || ""; };
+      const edges = params.flow
+        ? (params.flow.links || []).filter((l) => first.has(l.from) && first.has(l.to) && l.from !== l.to).map((l) => ({ from: "p" + l.from, to: "p" + l.to, label: cut(l.label, 24) }))
+        : [...hop].map(([k, label]) => { const [a, b] = k.split("→"); return { from: "p" + a, to: "p" + b, label }; });
+      // A state (a menu, a dialog) that came with no press of its own still hangs from its screen.
+      if (params.flow) of.forEach((p, i) => { if (p >= 0 && first.has(i) && !edges.some((e) => e.to === "p" + i)) edges.push({ from: "p" + p, to: "p" + i, label: cut((params.flow.via || [])[i], 24) }); });
+      // A screen reached with no press seen (typed in the address bar, a step the page did itself) follows the one before.
+      if (params.flow) { let last = -1; of.forEach((p, i) => { if (p >= 0) return; if (last >= 0 && first.has(i) && !edges.some((e) => e.to === "p" + i)) edges.push({ from: "p" + last, to: "p" + i }); last = i; }); }
+      const seen = new Set(), uniq = edges.filter((e) => { const k = e.from + "→" + e.to + "→" + e.label; return !seen.has(k) && seen.add(k); });
+      await choiceReady;
+      // A userflow: Start, then each page as a box named after it, the arrows saying what was pressed.
+      // A box says the screen's number and the part of its title that tells it apart: not the site's name after " | ".
+      const name = (i) => { const t = String(titles[i] || "").replace(/\s+[|–—]\s+[^|–—]*$/, ""); return (params.flow ? no[i] + " " : "") + cut(t, 32); };
+      const press = (w) => (w && params.flow && params.flow.press ? params.flow.press.replace("{x}", () => w) : w);
+      const pages = [...first].map(([p, f]) => ({ id: "p" + p, label: name(drawn.indexOf(f)) }));
+      const spec = diagramSpec({ type: "userflow", title: (params.flow ? (params.flow.page || "").replace(/ · \d{4}-\d\d-\d\d.*$/, "") : drawn[0].name.replace(/ · [^·]*$/, "")) || "Flow",
+        nodes: [{ id: "start", label: lang === "vi" ? "Bắt đầu" : "Start", kind: "start" }].concat(pages),
+        edges: [{ from: "start", to: pages[0].id }].concat(uniq.map((e) => Object.assign(e, { label: press(e.label) }))), style_def: chosenStyle() || undefined });
+      chart = figma.createFrame();
+      figma.currentPage.appendChild(chart);
+      await drawDiagram(chart, spec);
+      // Beside the screens, at their top, where it is seen first: under them it would lie past the longest page.
+      const all = drawn.concat(arrows ? [arrows] : []);
+      chart.x = Math.max(...all.map((n) => n.x + n.width)) + 400;
+      chart.y = Math.min(...drawn.map((n) => n.y));
+    } catch (e) {
+      if (chart) chart.remove();
+      chart = null;
+      warnings.push("The flow diagram could not be drawn: " + e.message);
+    }
+  }
+  if (unread) warnings.push(unread + " picture(s) are in a format Figma cannot open and are grey");
+  if (missing.size) warnings.push("Fonts not on this computer, replaced: " + [...missing].join(", ") + ". Install them and import again to match");
+  if (drawn.length) figma.viewport.scrollAndZoomIntoView(drawn.concat(arrows ? [arrows] : [], chart ? [chart] : []));
+  const out = { frames, autoLayout: auto };
+  if (parts.made) Object.assign(out, { components: parts.made, instances: parts.uses, variantSets: parts.sets, hoverStates: parts.hovers, componentsFrame: parts.box.id });
+  if (linked) out.links = linked;
+  if (chart) out.diagram = chart.id;
+  if (params.flow) out.flowLinks = flowLinks;
+  if (warnings.length) out.warnings = warnings;
+  return out;
+}
+
 // ---------- design audit ----------
 
 const EPS = 1; // sub-pixel noise from auto layout, rotation and vector bounds: never visible
@@ -3144,6 +3930,10 @@ const handlers = {
     if (params.name) l.name = params.name;
     (await parentOf(params)).appendChild(l);
     return summarize(l);
+  },
+
+  async import_web(params) {
+    return importWeb(params);
   },
 
   async import_image(params) {
@@ -4185,7 +4975,7 @@ async function onNodeChange(ev) {
   rerouting = false;
 }
 const watchPage = () => {
-  if (watched) watched.off("nodechange", onNodeChange);
+  if (watched && !watched.removed) watched.off("nodechange", onNodeChange); // a deleted page answers nothing but an error
   watched = figma.currentPage;
   watched.on("nodechange", onNodeChange);
 };
