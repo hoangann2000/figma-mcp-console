@@ -4,32 +4,30 @@
 [![MCP](https://img.shields.io/badge/MCP-Compatible-blue)](https://modelcontextprotocol.io/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/hoangann2000/figma-mcp-console/blob/main/LICENSE)
 
-> **Let your AI assistant design in Figma — no API token, no rate limits.**
-> Works with Claude CLI · Claude Desktop · Codex · VS Code · Cursor · Antigravity · any MCP client.
+> **Let your AI assistant read and design in Figma — no API token, no rate limits.**
+> Works with Claude Code · Claude Desktop · Codex · VS Code · Cursor · Antigravity · any MCP client.
 
-## ✨ What can it do?
+## ✨ What it does
 
-- 🖥️ **Figma → Code** — paste a link to a Figma frame, and the AI implements that exact screen in your codebase, exporting the design's icons and images into your project instead of inventing its own
-- 🎨 **Requirement → Figma** — paste a requirement, and the AI draws the screen in Figma, then screenshots its own work and fixes what's off
-- 🔁 **Token sync** — export Figma variables to CSS or design-tokens JSON (`export_tokens`), and import them back from your code (`import_tokens`), updating what changed instead of duplicating
-- ✅ **Design checks** — `audit_design` lists layers that are cut off or overflow, text that spills or is truncated, text below WCAG contrast, and tap targets that are too small
-- 🔍 **What changed in the design** — `diff_design` compares a frame with a checkpoint you save from the plugin window; `get_component_states` lists every state a screen's components define
-- ✏️ **Bulk editing** — rename layers, replace text across a page, reorganize frames; `batch` runs many steps in one call
-- 🎯 **Icons** — import SVG icons as editable vectors, resized and recolored, from your file's own components or an icon library
-- 🔒 **Read-only by default** — the AI can read a file but not change it until you untick **Read-only** in the plugin window
+| | |
+|---|---|
+| 🖥️ **Figma → code** | Paste a frame's link; the AI builds that screen in your project, with the design's own icons and images |
+| 🎨 **Requirement → Figma** | Describe a screen; the AI draws it, screenshots it and fixes what is off |
+| 🗺️ **Diagrams** | 11 kinds (userflow, BPMN, ERD, sequence, C4…) in their standard notation, as editable layers. [↓](#-diagrams) |
+| 🧬 **Web → Figma** | Draw a web page as editable layers, or record a flow through a site as screens joined by arrows. [↓](#-web--figma) |
+| 🔁 **Design tokens** | Figma variables to CSS or JSON, and back |
+| ✅ **Checks** | Cut-off text, low contrast, small tap targets; what changed since a checkpoint |
+| 🔒 **Read-only by default** | The AI only reads until you untick **Read-only** in the plugin |
 
 ---
 
 ## ⚡ Quick start
 
-**Prerequisites**
+You need [Node.js](https://nodejs.org) 18+ and the **Figma Desktop** app (the web app cannot run development plugins).
 
-- [ ] [Node.js](https://nodejs.org) 18+ — check with `node --version`
-- [ ] **Figma Desktop** app (the web app can't run development plugins)
+### 1. Add the server to your AI tool
 
-### Step 1 — Add the server to your AI tool
-
-No install needed — `npx` downloads and runs everything automatically.
+`npx` downloads and runs it; nothing to install. Pick your tool:
 
 <details>
 <summary><b>Claude CLI</b></summary>
@@ -167,72 +165,147 @@ Standard MCP stdio transport — any client works. Set the command to `npx` with
 
 </details>
 
-### Step 2 — Install the Figma plugin
+### 2. Install the Figma plugin
 
-First, get the plugin folder onto your machine — **pick either option:**
+1. Download **[plugin.zip](https://github.com/hoangann2000/figma-mcp-console/releases/latest)** and unzip it (or run `npx figma-mcp-console install-plugin`, which saves it and opens the folder).
+2. Figma Desktop: **Plugins → Development → Import plugin from manifest…** → pick `manifest.json`. Once.
+3. Run **Plugins → Development → Figma MCP Console** and keep its window open. 🟢 = connected.
+4. Untick **Read-only** when you want the AI to change the file.
 
-**📦 Option A — Download from GitHub (recommended)**
+Working in several files? Run the plugin in each one; the AI picks the file you name.
 
-> 1. Download **[plugin.zip](https://github.com/hoangann2000/figma-mcp-console/releases/latest)** → **unzip it**
-
-**⌨️ Option B — Get it via command** *(if the download doesn't work)*
-
-> 1. Run **`npx figma-mcp-console install-plugin`**
-> 2. It saves the plugin to a folder and **opens it automatically** so you can see `manifest.json`
-
-Then, in both cases:
-
-2. In **Figma Desktop**: **Plugins → Development → Import plugin from manifest…** → select `manifest.json` *(one-time step)*
-3. Run it: **Plugins → Development → Figma MCP Console** — and **keep the plugin window open** while you work. 🟢 Green dot = connected
-4. **Untick Read-only** in the plugin window when you want the AI to change the design. It is ticked every time the plugin opens, so a file you only want read stays safe; reading, screenshots, exports and checks work either way
-5. Working with several Figma files at once? Run the plugin in **each** file — every window connects to the same local bridge, and the AI picks the right file per call
-
-### Step 3 — Try it
-
-**Figma → code** — right-click a frame → **Copy link to selection**, then:
+### 3. Try it
 
 ```text
-Implement this Figma page in our project: <paste link>. Match layout, spacing,
-type and colors; export its icons/images into the project; screenshot the frame
-and compare when done.
+Implement this Figma frame in our project: <link>. Export its icons and images,
+then screenshot the frame and compare.
 ```
-
-**Requirement → Figma:**
 
 ```text
-Design a SaaS landing page in Figma (desktop, 1440px): hero + CTA, three feature
-cards, pricing with three plans, footer. Light theme, use auto-layout, then
-screenshot and fix anything off.
+Design a pricing page in Figma at 1440: three plans and an FAQ. Use auto layout,
+then screenshot it and fix what is off.
 ```
 
-> 🎯 Asking the AI to **run `audit_design`, then screenshot and compare** at the end makes it check its own work instead of guessing.
+```text
+Draw the sign-up userflow from this spec: <spec>. Ask me what it does not say.
+```
 
-### Updating
-
-When you update the server (`figma-mcp-console@<version>`), **re-import the plugin** from that release's `plugin.zip`: a hand-installed plugin cannot update itself. The plugin window says *Plugin outdated* or *Server outdated* when the two do not match. Release notes: [CHANGELOG.md](CHANGELOG.md).
+> 🔄 **Updating:** after updating the server, re-import the plugin from the same release's `plugin.zip`. The plugin window says *Plugin outdated* or *Server outdated* when they differ.
 
 ---
 
-## 🗂 Multiple files, multiple projects
+## 🧭 Plugin or prompt
 
-All AI sessions and all Figma files share **one local bridge** on port 2000 — the first MCP server to start owns it, later ones join it automatically, and if the owner exits another session takes over within a second. Nothing to configure.
+Every feature can be asked for in plain words. Some also have a button in the plugin window, which needs no AI and spends no tokens.
 
-- **Several Figma files**: run the plugin in each file (its window shows *Connected · \<file name\>*). With more than one file connected, every tool accepts a `file` parameter (file name, case-insensitive), and `list_files` shows what's connected — so you can say things like *"copy the primary color from **Design System** into the CTA button in **Landing Page**"* in a single session. With one file connected, nothing changes.
-- **Several code projects**: each AI session (one per project) reaches every connected file through the shared bridge. State which file you mean in the prompt and each session works with the right one.
+| To… | In the plugin | Or ask the AI |
+|---|---|---|
+| Draw a web page | **Import web** → address or HTML files → **Draw page** | *"Draw https://… in Figma at 1440 and 390"* |
+| Record a flow | **Import web** → address → **Record flow** → use the site → **Finish and draw** | *"Walk the sign-up flow of https://… and draw it"* |
+| Draw a diagram | **Diagram style**: pick the type and look the AI uses | *"Draw the checkout as a userflow"* |
+| Restyle a diagram | Select it → **Diagram style** → **Apply to selection** | *"Redraw the selected diagram in the Dark look"* |
+| Build a screen in code | Select a frame → **Copy link** | *"Implement this frame: \<link\>"* |
+| Export icons | Select them → **Copy SVG** | *"Export the icons in this frame into public/icons"* |
+| See what changed | Select a frame → **Save checkpoint**, later **What changed?** | *"What changed in Checkout since the checkpoint?"* |
+| Check a design | — | *"Run audit_design on Home and fix what it finds"* |
+| Sync tokens | — | *"Export our Figma variables to src/tokens.css"* · *"Import src/tokens.json into Figma"* |
+| Edit in bulk | — | *"Rename the layers in this page after their text"* |
 
-## 🧠 Teach your AI what to export, and where
+The activity log at the bottom of the plugin window shows every command the AI sent.
 
-Exports follow the file extension the AI picks (`.svg` for vector, `.png`/`.jpg` for bitmap, with an optional 0.5–4x scale). It decides based on what you ask — so put your preferences in the project rules file once, and stop repeating yourself:
+---
 
-| AI tool | Rules file |
+## 🧬 Web → Figma
+
+Uses the **Google Chrome** on your computer. Your AI client must be running, as its server opens Chrome.
+
+### Draw page
+
+A page, `localhost`, or your own HTML files, drawn as frames, text, pictures and SVG icons with auto layout, at each width you pick. Tick **Components** to turn repeated parts (buttons, cards) into components with variants and hover states.
+
+<p><img src="assets/readme/draw-page.png" alt="A book page drawn at 1440 and 390 wide, with its components beside it" width="100%"></p>
+
+- **Plugin:** **Import web** tab → paste the address, or choose up to 10 HTML files with their CSS and pictures (or drop the folder) → pick **Widths** → **Draw page**.
+- **Prompt:** *"Draw http://localhost:3000/pricing in Figma at 1440 and 390, with components."*
+
+Links open in Present; a side bar or chat button that stays on screen while scrolling stays put in Present too. A page behind a sign-in needs **Record flow**.
+
+### Record flow
+
+Every screen you reach, in one row, joined by arrows naming what was pressed, linked for Present, with a userflow diagram beside it.
+
+<p><img src="assets/readme/record-flow.png" alt="Three screens of a book shop in a row, arrows naming what was pressed, and the userflow diagram" width="100%"></p>
+
+- **Plugin:** paste the address → **Record flow**. A Chrome window of its own opens: sign in there, then use the site; each screen is added by itself. **Capture now** (⌥S) keeps an open menu or a filled form; **Leave out step** drops one. Tick **Flow diagram**, then **Finish and draw**.
+- **Prompt:** the AI walks the site in that window itself:
+
+  ```text
+  Open https://app.example.com/sessions; I will sign in. Then walk the flow that
+  creates a session, up to the confirmation step, and draw it.
+  ```
+
+  It **never types a password** (you sign in yourself) and does not press what saves, sends, deletes or pays unless you asked for that step.
+
+---
+
+## 🗺 Diagrams
+
+Describe it, paste a spec, or paste Mermaid. The AI asks what the source leaves out, then draws it as ordinary layers with right-angle lines; `update_diagram` changes it in place, keeping words you retyped on the canvas.
+
+<p>
+  <img src="assets/readme/bpmn.png" alt="BPMN: two pools with lanes, message flows, a timer and a message start event" width="100%">
+</p>
+<p>
+  <img src="assets/readme/sequence.png" alt="Sequence diagram with alt, opt and an async message" width="49%">
+  <img src="assets/readme/c4.png" alt="Architecture in the C4 model's colours" width="49%">
+</p>
+<p>
+  <img src="assets/readme/erd.png" alt="ERD with crow's feet" width="49%">
+  <img src="assets/readme/mindmap.png" alt="Mind map, one colour per branch" width="49%">
+</p>
+<p>
+  <img src="assets/readme/activity.png" alt="Activity diagram with swimlanes" width="100%">
+</p>
+
+| Type | Drawn as |
 |---|---|
-| Claude CLI / Claude Desktop | `CLAUDE.md` |
-| Codex / opencode | `AGENTS.md` |
-| Cursor | `.cursorrules` |
-| VS Code Copilot | `.github/copilot-instructions.md` |
-| Windsurf | `.windsurfrules` |
+| **userflow** | Screens and decisions top to bottom (ISO 5807); Yes/No on every branch, the main answer straight on, ways back dashed |
+| **activity** | UML activity with swimlanes: start dot, end bullseye, decisions, hand-offs between lanes |
+| **bpmn** | BPMN 2.0: pools and lanes, typed tasks (user, service, send, receive), gateways, events with a trigger (message, timer, error, signal), message flows between pools |
+| **state** | UML state machine, left to right, the event on each transition |
+| **erd** | Tables with PK / FK; crow's feet, or UML multiplicities (`notation: "uml"`); non-identifying relations dashed |
+| **sequence** | Lifelines, activation bars, replies dashed, async messages with an open head, and `alt` / `opt` / `loop` / `par` frames |
+| **usecase** | Actors, the system boundary, «include» and «extend» |
+| **sitemap**, **mindmap** | A page tree (down, or right with `direction: "right"`); a mind map with one colour per branch |
+| **architecture** | Tiers of services, databases and outside systems, with a key; the C4 model's colours with `notation: "c4"` |
+| **screenflow** | The file's own screens as pictures, joined by what the user does; a line starts at the button whose prototype link leads on |
 
-> **📋 Copy-paste rules** (adjust paths — this fits Next.js):
+- **Mermaid:** `flowchart`, `sequenceDiagram`, `stateDiagram` and `erDiagram` are read as they are; lines it cannot draw come back as warnings.
+- **Warnings, not guesses:** a decision with one answer, a step leading nowhere or a table without a key is reported, and the AI asks you instead of inventing.
+
+<img src="assets/readme/style-tab.png" alt="The plugin's Diagram style tab: type picker, preview, five looks, customise options" width="320" align="right">
+
+**Diagram style tab**
+
+- **Type:** drawn when your request names none.
+- **Look:** Clean, Mono, Pastel, Dark or High contrast, all meeting WCAG 3 : 1 for lines.
+- **Customise:** font, size, corners, line weight, spacing, colours.
+- **Apply to selection:** redraws the selected diagram in that look, or as that type when it fits (userflow ↔ activity ↔ BPMN ↔ state, sitemap ↔ mind map).
+
+```text
+Draw the checkout as BPMN: the customer and the shop are separate pools,
+the warehouse is a lane in the shop.
+```
+
+<br clear="right">
+
+---
+
+## 🧠 Tips
+
+**Several files and projects.** All AI sessions and Figma files share one local bridge (port 2000); nothing to configure. With several files open, name the one you mean: *"copy the primary colour from **Design System** into the button in **Landing Page**"*.
+
+**Tell the AI once where assets go**, in your project's rules file (`CLAUDE.md`, `AGENTS.md`, `.cursorrules`, `.github/copilot-instructions.md` or `.windsurfrules`):
 
 ```markdown
 ## Figma asset rules
@@ -242,34 +315,33 @@ Exports follow the file extension the AI picks (`.svg` for vector, `.png`/`.jpg`
 - After building a screen, screenshot and fix issues before finishing.
 ```
 
+---
+
 ## 🔧 Troubleshooting
 
 | Problem | Fix |
 |---|---|
-| ❌ "no Figma plugin is connected" | Open the plugin in Figma Desktop (**Plugins → Development → Figma MCP Console**) and keep its window open — in every file you want the AI to touch |
-| 🕐 Plugin says "Searching for MCP server…" | Normal before your AI client connects — the server starts automatically with it. If it never connects, click the status line to retry, or restart your AI client |
-| 🗂 "N Figma files are connected; pass the file parameter" | More than one plugin window is open — tell the AI which file you mean (or close the extra plugin windows) |
-| 🚫 The MCP server doesn't appear in your AI tool | Check Node.js 18+ is installed (`node -v`) |
-| 📁 Exported files end up in the wrong folder | Exports are written relative to where the server runs. Register it in the project-level config, or tell the AI an explicit export path |
-| 🔤 Font errors when creating text | The Figma file uses a font not installed on your machine — the error message names it |
-| 🔒 "… was blocked: read-only mode is on" | **Read-only** is ticked in that file's plugin window (it is, every time the plugin opens). Untick it if the edit is intended |
-| ⚠ "Plugin outdated" / "the plugin … is outdated" | Re-import the plugin from the latest release's `plugin.zip` and run it again |
-| ⚠ "Server outdated" | Restart your AI client, or update the version in its MCP config |
-| 👁 The plugin will not run in a file | Figma runs plugins only for people who can edit the file. Duplicate it to your drafts, or copy the frames into a file you can edit |
+| "no Figma plugin is connected" | Open the plugin in that file and keep its window open |
+| Plugin says "Searching for MCP server…" | Start your AI client; click the status line to retry |
+| "N Figma files are connected" | Name the file you mean, or close the other plugin windows |
+| The server does not appear in your AI tool | Check Node.js 18+ (`node -v`) |
+| Exported files land in the wrong folder | Register the server per project, or give the AI the path |
+| Font errors | The file uses a font not installed here; the error names it |
+| "… read-only mode is on" | Untick **Read-only** in the plugin window |
+| "Plugin outdated" / "Server outdated" | Re-import `plugin.zip` from the same release / restart your AI client |
+| The plugin will not run in a file | Figma runs plugins only for editors: duplicate the file to your drafts |
+| Import web: "needs a sign-in" | Use **Record flow** and sign in in its window |
 
 ## 🔢 Versions
 
-- The **server** (npm) and the **plugin** (`plugin.zip`) are released together under one version. Use the plugin from the same release as the server; the plugin window warns when they differ.
-- From 1.0, versions follow [semantic versioning](https://semver.org): a tool or parameter is removed or renamed, or a default changes what a call does, only in a new **major** version. New tools and new optional parameters come in **minor** versions; fixes in **patch** versions.
-- A release that changes the plugin protocol says so under "Upgrading" in the [changelog](CHANGELOG.md); only those need the plugin re-imported.
-- To stay on a known version, pin it in your MCP config: `figma-mcp-console@1.0.0` instead of `@latest`.
+Server (npm) and plugin (`plugin.zip`) share one version; use them together. From 1.0, [semantic versioning](https://semver.org): removing or renaming a tool or parameter only in a **major** version. To stay on one version, use `figma-mcp-console@1.0.0` instead of `@latest`. Release notes: [CHANGELOG.md](CHANGELOG.md).
 
 ## 🛠 Contributing
 
-Setup, how to add a tool, and the gotchas that cost time: **[CONTRIBUTING.md](CONTRIBUTING.md)**. Why the non-obvious parts work the way they do: **[docs/design-notes.md](docs/design-notes.md)**.
+See **[CONTRIBUTING.md](CONTRIBUTING.md)**.
 
 ## 📄 License
 
 [MIT](https://github.com/hoangann2000/figma-mcp-console/blob/main/LICENSE) — © [Hoang Le Thien An](https://github.com/hoangann2000)
 
-> This is an independent community project, not affiliated with or endorsed by Figma, Inc. "Figma" is a trademark of Figma, Inc.
+> An independent community project, not affiliated with or endorsed by Figma, Inc. "Figma" is a trademark of Figma, Inc.

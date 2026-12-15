@@ -443,3 +443,42 @@ func TestPluginHookRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestStatus(t *testing.T) {
+	b := New()
+	b.SetVersion("1.2.3")
+	mux := http.NewServeMux()
+	mux.HandleFunc("/status", b.handleStatus)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	res, err := http.Get(srv.URL + "/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var got struct {
+		Version  string
+		Protocol int
+		Sessions int
+		Files    []FileInfo
+	}
+	if err := json.NewDecoder(res.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Version != "1.2.3" || got.Protocol != ProtocolVersion || got.Sessions != 1 || got.Files == nil {
+		t.Errorf("unexpected status: %+v", got)
+	}
+
+	// A web page must not be able to read which files are open.
+	req, _ := http.NewRequest("GET", srv.URL+"/status", nil)
+	req.Header.Set("Origin", "https://example.com")
+	res2, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res2.Body.Close()
+	if res2.StatusCode != http.StatusForbidden {
+		t.Errorf("a request with an Origin got %d, want 403", res2.StatusCode)
+	}
+}

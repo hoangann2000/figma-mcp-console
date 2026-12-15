@@ -52,6 +52,10 @@ type FileInfo struct {
 	// ReadOnly mirrors the plugin window's switch: while set, the plugin
 	// refuses every command that would change the file.
 	ReadOnly bool `json:"read_only"`
+	// DiagramType is the type the user picked in the plugin's Diagram style
+	// tab, empty when they picked none: what create_diagram should draw when
+	// the request itself names no type.
+	DiagramType string `json:"diagram_type,omitempty"`
 	// Protocol is the plugin build's wire protocol. Plugins before 0.6.0 do
 	// not send it, which reads as 0: older than any server.
 	Protocol int `json:"protocol,omitempty"`
@@ -80,7 +84,7 @@ type PluginHook func(ctx context.Context, file FileInfo, req json.RawMessage,
 // server is diagnosed up front instead of failing later with a cryptic
 // "unknown command". Bump it on any breaking change to the command set or
 // message shape the plugin must understand.
-const ProtocolVersion = 6
+const ProtocolVersion = 7
 
 // Keepalive tuning for plugin connections. A dead Figma window (asleep,
 // crashed tab, sleeping machine) may never send a TCP FIN, so the owner
@@ -99,6 +103,10 @@ const maxMessageSize = 50 << 20
 // DefaultTimeout applies to ordinary tool calls; slow operations like
 // screenshot export pass a larger timeout.
 const DefaultTimeout = 15 * time.Second
+
+// hookTimeout bounds a command a plugin window's own request runs back in it:
+// drawing a whole web page there takes longer than any single tool call.
+const hookTimeout = 10 * time.Minute // ten pages at four widths are drawn in one go
 
 // maxPeerTimeout bounds the timeout a peer may request from the owner.
 const maxPeerTimeout = 10 * time.Minute
@@ -199,6 +207,7 @@ type Bridge struct {
 	pending  map[string]pendingCall
 	nextConn atomic.Uint64
 	nextID   atomic.Uint64
+	peers    atomic.Int64 // other MCP sessions forwarding through this one
 	project  string
 	version  string
 	port     int
@@ -250,6 +259,7 @@ func (b *Bridge) serve(lns []net.Listener) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", b.handlePlugin)
 	mux.HandleFunc("/peer", b.handlePeer)
+	mux.HandleFunc("/status", b.handleStatus)
 	errCh := make(chan error, len(lns))
 	for _, ln := range lns {
 		go func(l net.Listener) { errCh <- http.Serve(l, mux) }(ln)
@@ -401,7 +411,7 @@ func (b *Bridge) readPlugin(pc *pluginConn) {
 						ref = file.Name
 					}
 					res := b.hook(ctx, file, req, func(command string, params any) (json.RawMessage, error) {
-						return b.CallFile(ctx, ref, command, params, DefaultTimeout)
+						return b.CallFile(ctx, ref, command, params, hookTimeout)
 					})
 					_ = pc.write(ctx, map[string]any{"checkpointResult": res})
 				}(f.Checkpoint)
@@ -601,6 +611,22 @@ type peerResponse struct {
 	Error  string          `json:"error,omitempty"`
 }
 
+// handleStatus tells the desktop app what is connected right now. Like
+// /peer it answers local programs only: a browser always sends an Origin, and
+// no web page has any business reading which files are open.
+func (b *Bridge) handleStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Origin") != "" {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"version": b.version, "protocol": ProtocolVersion, "project": b.project,
+		"sessions": b.peers.Load() + 1, // the peers, and the session that owns the bridge
+		"files":    b.Files(),
+	})
+}
+
 // handlePeer serves one peer MCP session: every request is handled in its
 // own goroutine so a slow screenshot doesn't block the peer's other calls.
 func (b *Bridge) handlePeer(w http.ResponseWriter, r *http.Request) {
@@ -617,6 +643,8 @@ func (b *Bridge) handlePeer(w http.ResponseWriter, r *http.Request) {
 	}
 	c.SetReadLimit(maxMessageSize)
 	log.Print("bridge: peer session connected")
+	b.peers.Add(1)
+	defer b.peers.Add(-1)
 
 	ctx := context.Background()
 	var writeMu sync.Mutex
