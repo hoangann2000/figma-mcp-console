@@ -12,7 +12,7 @@
 - 🖥️ **Figma → Code** — paste a link to a Figma frame, and the AI implements that exact screen in your codebase, exporting the design's icons and images into your project instead of inventing its own
 - 🎨 **Requirement → Figma** — paste a requirement, and the AI draws the screen in Figma, then screenshots its own work and fixes what's off
 - 🗺️ **Diagrams** — 11 kinds, from userflow and BPMN to ERD, sequence and C4 architecture, drawn to their standard notation as editable layers, from a spec, a list of steps or pasted Mermaid. [See the diagrams ↓](#-diagrams)
-- 🧬 **Clone a web page** — paste an address (or `localhost:3000`, or the path of an HTML file on your computer; or choose up to 10 HTML files with their CSS and pictures, or drop them or their folder on the tab) in the plugin's **Import web** tab, or ask the AI for `import_web`: the page is opened in your Chrome at the sizes you pick, and drawn as editable layers with auto layout. **Record a flow** opens a Chrome window where you sign in and use the site; every screen you reach is kept and drawn as a flow, with arrows from what you pressed and links ready for Present. No AI work, no tokens. Or ask the AI to walk the flow for you (`record_flow`): it presses and types in that window itself, after you have signed in.
+- 🧬 **Web → Figma** — draw a live page, `localhost` or your HTML files as editable layers with auto layout; or record a flow through a site (you use it, or the AI walks it for you) and get every screen joined by arrows, prototype links and a userflow diagram. [How ↓](#-web--figma)
 - 🔁 **Token sync** — export Figma variables to CSS or design-tokens JSON (`export_tokens`), and import them back from your code (`import_tokens`), updating what changed instead of duplicating
 - ✅ **Design checks** — `audit_design` lists layers that are cut off or overflow, text that spills or is truncated, text below WCAG contrast, and tap targets that are too small
 - 🔍 **What changed in the design** — `diff_design` compares a frame with a checkpoint you save from the plugin window; `get_component_states` lists every state a screen's components define
@@ -219,6 +219,58 @@ anything the spec does not say before drawing.
 ### Updating
 
 When you update the server (`figma-mcp-console@<version>`), **re-import the plugin** from that release's `plugin.zip`: a hand-installed plugin cannot update itself. The plugin window says *Plugin outdated* or *Server outdated* when the two do not match. Release notes: [CHANGELOG.md](CHANGELOG.md).
+
+---
+
+## 🧭 Every feature: from the plugin or by prompt
+
+Some features have a button in the plugin window; all of them can be asked for in plain words. The plugin buttons need no AI and spend no tokens.
+
+| Feature | In the plugin window | By prompt (the tool the AI uses) |
+|---|---|---|
+| Let the AI change the file | Untick **Read-only** (ticked each time the plugin opens) | — |
+| Draw a web page | **Import web** tab → address or HTML files → **Draw page** | *"Draw https://example.com in Figma at 1440 and 390"* (`import_web`) |
+| Record a flow | **Import web** tab → address → **Record flow**, use the site, **Finish and draw** | *"Walk the sign-up flow of https://… and draw it"* (`record_flow`) |
+| Diagram | **Diagram style** tab: pick the type and the look the AI will use | *"Draw the checkout as a userflow"* (`create_diagram`, `update_diagram`) |
+| Restyle a diagram | Select it → **Diagram style** → **Apply to selection** | *"Redraw the selected diagram in the Dark look"* |
+| Figma → code | Select a layer → **Copy link** in the selection panel | *"Implement this frame in our project: \<link\>"* (`get_design_context`, `download_assets`) |
+| Requirement → Figma | — | *"Design a pricing page in Figma from this spec: …"* |
+| Export icons as SVG | Select layers → **Copy SVG** in the selection panel | *"Export the icons in this frame into public/icons"* (`download_assets`) |
+| What changed | Select a frame → **Save checkpoint**, later **What changed?** | *"What changed in the Checkout frame since the checkpoint?"* (`diff_design`) |
+| Design checks | — | *"Run audit_design on the Home frame and fix what it finds"* |
+| Design tokens | — | *"Export our Figma variables to src/tokens.css"* (`export_tokens`), *"Import src/tokens.json into Figma"* (`import_tokens`) |
+| Bulk edits | — | *"Rename every layer called Frame 12 in this page after its text"* (`rename_nodes`, `batch`) |
+| See what the AI did | The activity log at the bottom of the plugin window | — |
+
+## 🧬 Web → Figma
+
+Uses the **Google Chrome** installed on your computer; the AI client must be running, since its server opens Chrome.
+
+**Draw page** — one page or several, as editable frames, text, pictures and SVG icons, with auto layout where the page's own layout allows it exactly.
+
+- **From the plugin:** open the **Import web** tab, paste an address (`https://…`, `localhost:3000`, or the path of an HTML file), or press the file button to choose up to 10 HTML files with their CSS and pictures (or drop the folder on the tab). Pick one or more **Widths** (1440, 768, 390…) and press **Draw page**. Tick **Components** to turn parts that repeat (buttons, cards, menu items) into components with variants.
+- **By prompt:**
+
+  ```text
+  Draw http://localhost:3000/pricing in Figma at 1440 and 390, with components.
+  ```
+
+- Links open their address in Present; links and buttons that change under the pointer get a hover state; what stays on the screen while the page scrolls (a side bar, a chat button) stays put in Present too.
+- A page behind a sign-in cannot be drawn this way: use **Record flow**.
+
+**Record flow** — every screen you reach in a site, drawn in one row in the order you reached it, joined by arrows that name what was pressed, linked for Present, with a userflow diagram beside them.
+
+<p><img src="assets/readme/record-flow.png" alt="A recorded flow: three screens of a book shop in a row, arrows naming what was pressed, and the userflow diagram beside them" width="100%"></p>
+
+- **From the plugin:** paste the address, press **Record flow**. A Chrome window of its own opens (a fresh profile: sign in there yourself). Use the site as usual; each screen you reach is added to the list by itself. **Capture now** (or ⌥S) adds the screen as it is, such as an open menu or a filled form; **Leave out step** drops one. Tick **Flow diagram** for the diagram, then press **Finish and draw** (in the plugin or on the bar in Chrome). Closing Chrome draws nothing until you press Finish.
+- **By prompt:** the AI walks the site itself in that window, one press or one field at a time:
+
+  ```text
+  Open https://app.example.com/sessions, I will sign in. Then walk the flow
+  that creates a session up to the confirmation step, and draw it.
+  ```
+
+  The AI **never types a password**: it asks you to sign in in the recording window. It does not press what saves, sends, deletes or pays unless you asked for that very step.
 
 ---
 
