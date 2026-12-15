@@ -43,7 +43,8 @@ func TestRecordingSteps(t *testing.T) {
 		base, _, _ := strings.Cut(look, "=") // what follows is in a field
 		r.add(recordScreen{look: look, base: base, url: u, boxes: box(y)}, why)
 	}
-	step("a", "moved", 10, nil)
+	step("a", "moved", 50, nil)
+	step("a", "moved", 10, nil)       // the same screen once its styles came: its parts are where they are pressed now
 	step("a", "moved", 10, click(99)) // a click that changed nothing
 	step("b", "moved", 20, click(10))
 	step("c", "moved", 30, click(20))

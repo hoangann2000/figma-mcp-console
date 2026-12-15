@@ -573,6 +573,11 @@ func (r *recording) add(s recordScreen, why string) {
 			same = i
 		}
 	}
+	// The same screen again: where its parts stand is taken from the later copy. A copy taken while the page was still
+	// loading its styles has them elsewhere, and a press on them would not be known.
+	if same >= 0 && !s.early && len(s.boxes) > 0 {
+		r.screens[same].boxes = s.boxes
+	}
 	if same >= 0 && same == now {
 		if why == "asked" {
 			r.err = "this screen is already in the flow"

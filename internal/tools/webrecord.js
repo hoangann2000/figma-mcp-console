@@ -177,7 +177,7 @@
     let fixed = false, sticky = false; // a sticky bar is drawn where it is before any scrolling
     for (let p = el; p; p = p.parentElement) { const at = getComputedStyle(p).position; fixed = fixed || at === "fixed"; sticky = sticky || at === "sticky"; }
     send({ t: "click", stuck: fixed || sticky, top: r.top, url: location.href, x: r.left + (fixed ? 0 : scrollX), y: r.top + (fixed ? 0 : scrollY), w: r.width, h: r.height,
-      label: (el.value && el.matches("input") ? el.value : el.getAttribute("aria-label") || el.innerText || "").replace(/\s+/g, " ").trim().slice(0, 40) });
+      label: (el.value && el.matches("input") ? el.value : el.getAttribute("aria-label") || el.innerText.trim() || el.title || (el.querySelector("img[alt]") || {}).alt || "").replace(/\s+/g, " ").trim().slice(0, 40) });
   };
   window.addEventListener("click", (e) => {
     if (!e.isTrusted || e.target === host) return;

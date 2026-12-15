@@ -70,6 +70,9 @@ Re-import the Figma plugin: protocol 6 → 7.
 - Record a flow: a page's style sheets keep their order in the copy read
   from, so @layers (Tailwind with Ant Design) cascade as on the page: fields
   and buttons keep their borders and rounded corners.
+- Record a flow: a press on a picture-only link (a product photo, a logo) is
+  named by the picture's alt text, and a press on a screen first copied while
+  its styles were still loading is known, so its arrow is drawn with its name.
 - Import web: what is fixed on the screen (a sticky chat button, a side bar)
   is fixed when scrolling in Present, as on the page. The flow diagram is an
   option of Record a flow only; Draw page offers components alone. A diagram's

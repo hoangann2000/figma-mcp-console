@@ -34,7 +34,7 @@ func TestDriveFlow(t *testing.T) {
 <a href="/two"><button type="button">Wrapped</button></a>
 <div id="pick" style="cursor:pointer;width:80px" onclick="this.textContent='Picked'"><span>Pick me</span></div>
 <button style="position:absolute;top:210px;left:300px;width:80px;height:30px">Under</button><div style="position:absolute;top:200px;left:290px;width:100px;height:50px;background:#eee">Cover</div>
-<a href="/two" style="position:absolute;top:2500px;left:40px">Next</a>`)
+<a href="/two" style="position:absolute;top:2500px;left:40px"><img alt="Next" width="40" height="20" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></a>`)
 	}))
 	defer srv.Close()
 	defer StopRecording()
